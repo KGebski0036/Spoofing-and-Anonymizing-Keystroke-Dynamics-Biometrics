@@ -1,0 +1,13 @@
+[Unit]
+Description=Python USB HID Relay for keyboard
+Requires=usb-gadget.service
+After=usb-gadget.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/relay.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

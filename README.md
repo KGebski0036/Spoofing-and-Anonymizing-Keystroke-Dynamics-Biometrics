@@ -15,6 +15,13 @@ Kolejnym krokiem jest utworzenie skryptu konfigurującego port jako klawiaturę 
 5. Następnie następuje konfiguracja funkcji urządzenia jako Human Interface Device poprzez utworzenie `functions/hid.usb0`. Protokół `functions/hid.usb0/protocol` ustawiony na `1` oznacza klawiaturę, `subclass` ustawiony na `1` ustawia *Boot Interface Subclass* [d6](https://www.usb.org/sites/default/files/hid1_11.pdf). Następnie zgodnie ze standardem opisanym w [d6] `report_length` jest ustawiany na 8 bajtów
 6. Ustawiono `report_desc` na wartość podaną jako przykład w programie [HID Descriptor Tool](https://usb.org/document-library/hid-descriptor-tool)
 7. Zlinkowano funkcję klawiatury do głównego profilu oraz zapisano listę nazwy fizycznych układów które potrafią działać w trybie OTG (`/sys/class/udc`) do pliku UDC.
-8. Na końcu dodano skrypt do autostartu
+8. Na końcu utworzono serwis `/etc/systemd/system/usb-gadget.service` uruchamiający skrypt. Po uruchomieniu serwisu nowa podłączony komputer rozpoznał nową klawiaturę.
 
+Ostarnim krokiem w konfiguracji Raspberry Pi jako pośrednika między klawiaturą a komputerem będzie stworzenie skryptu przekazującego wciśnięte klawisze do utworzonego w poprzednim kroku interfejsu (`relay.py`).
+Skrypt napisano w wersji python 3.13.5, dodatkową zależnością jest `python3-evdev` którą zainstalowano w systemie.
+1. Skrypt deklaruje mapowanie klawiszy oraz osobno klawiszy modyfikujących, plik urządzenia z którego będzie pobierać dane (weryfikacja i dopasowanie umożliwia wybranie użądzenia z listy `ls -l /dev/input/by-id/`) oraz pliku HID
+2. Następuje weryfikacja wybranego urządzenia i przechwycenie go za pomocą `EVIOCGRAB`.
+3. Blokowane jest też zamknięcie aplikacji przez kombinację Ctrl + C oraz dodawane jest zwolnienie `EVIOCGRAB` przy zamknięciu procesu
+4. Następnie skrypt przekazuje zgodnie ze standardem (1 bajt klawiszy modyfikujących + 1 bajt pusty + 6 bajtów wciśniętych klawiszy) raport mapując przyciski z `evdev` na standard HID
+5. Skrypt dodano jako serwis (`pi-keyboard.service`)
     
