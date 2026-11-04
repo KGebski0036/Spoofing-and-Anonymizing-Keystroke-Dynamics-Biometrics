@@ -3,8 +3,6 @@ Spoofing i anonimizacja biometrii dynamiki klawiatury z wykorzystaniem urządzen
 
 Poniższa dokumentacja opisuje proces powstawania mojej pracy inżynierskiej na zakończenie kursu Cyberbezpieczeństwo zaliczanego na Politechnice Wrocławskiej.
 
-## Schemat
-
 ```mermaid
 flowchart LR
     KB["Klawiatura USB"]
@@ -34,6 +32,19 @@ flowchart LR
     KB -- "Kabel / 2.4GHz" --> USB_A
     USB_C -- "Zasilanie + USB HID" --> PC_USB
 ```
+
+## Spis Treści
+1. [Przygotowanie urządzenia pośredniczącego (Hardware-in-the-Middle)](#przygotowanie-urządzenia-pośredniczącego-hardware-in-the-middle)
+   - [Konfiguracja interfejsu USB-C w trybie peryferyjnym (OTG)](#konfiguracja-interfejsu-usb-c-w-trybie-peryferyjnym-otg)
+   - [Emulacja klawiatury HID za pomocą ConfigFS](#emulacja-klawiatury-hid-za-pomocą-configfs)
+   - [Oprogramowanie przekaźnika klawiatury](#oprogramowanie-przekaźnika-klawiatury)
+2. [Budowa modelu biometrycznej weryfikacji użytkownika](#budowa-modelu-biometrycznej-weryfikacji-użytkownika)
+   - [Pozyskanie i wstępne przetwarzanie danych](#pozyskanie-i-wstępne-przetwarzanie-danych)
+   - [Budowa tensorów i standaryzacja](#budowa-tensorów-i-standaryzacja)
+   - [Podział walidacyjny i przygotowanie strumieni danych](#podział-walidacyjny-i-przygotowanie-strumieni-danych)
+   - [Architektura ekstraktora cech (Encodera)](#architektura-ekstraktora-cech-encodera)
+   - [Uczenie metryczne i kompilacja modelu](#uczenie-metryczne-i-kompilacja-modelu)
+   - [Ewaluacja w zbiorze otwartym (Open-Set Evaluation) i metryki biometryczne](#ewaluacja-w-zbiorze-otwartym-open-set-evaluation-i-metryki-biometryczne)
 
 ## Przygotowanie urządzenia pośredniczącego (Hardware-in-the-Middle)
 Stanowisko badawcze zrealizowano przy użyciu minikomputera Raspberry Pi 4 Model B pracującego pod kontrolą systemu [Raspberry Pi OS Lite (64-bit)](https://www.raspberrypi.com/documentation/computers/os.html). Urządzenie zostało skonfigurowane jako sprzętowy pośrednik pomiędzy fizyczną klawiaturą a badaną stacją roboczą (komputerem PC). W architekturze tej Raspberry Pi pełni rolę urządzenia typu USB Gadget / USB OTG, emulując sprzętową klawiaturę HID.
