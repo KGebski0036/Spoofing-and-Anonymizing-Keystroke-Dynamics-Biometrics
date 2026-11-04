@@ -7,20 +7,32 @@ Poniższa dokumentacja opisuje proces powstawania mojej pracy inżynierskiej na 
 
 ```mermaid
 flowchart LR
-    KB["Klawiatura USB"] -- "Kabel/2.4GHz" --> USB_A("Port USB-A")
+    KB["Klawiatura USB"]
 
     subgraph RPi ["Raspberry Pi 4B (Hardware-in-the-Middle)"]
-        USB_A --> RELAY["Skrypt relay.py<br>(przechwycenie evdev)"]
-        RELAY -- "Raport HID" --> HIDG["/dev/hidg0<br>(ConfigFS)"]
-        HIDG --> USB_C("Port USB-C OTG")
+        direction TB
+        USB_A("Port USB-A")
+        RELAY["Skrypt relay.py"]
+        HIDG["/dev/hidg0"]
+        USB_C("Port USB-C OTG")
+        
+        USB_A --> RELAY
+        RELAY -- "Raport HID" --> HIDG
+        HIDG --> USB_C
     end
-
-    USB_C -- "Zasilanie + USB HID" --> PC_USB("Port USB PC")
 
     subgraph PC ["Stacja Robocza (Cel)"]
-        PC_USB --> OS["System OS<br>('Pi USB Keyboard')"]
-        OS --> APP["Model Biometryczny"]
+        direction TB
+        PC_USB("Port USB PC")
+        OS["System OS"]
+        APP["Model Biometryczny"]
+        
+        PC_USB --> OS
+        OS --> APP
     end
+
+    KB -- "Kabel / 2.4GHz" --> USB_A
+    USB_C -- "Zasilanie + USB HID" --> PC_USB
 ```
 
 ## Przygotowanie urządzenia pośredniczącego (Hardware-in-the-Middle)
