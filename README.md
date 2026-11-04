@@ -1,27 +1,190 @@
-# Spoofing-and-Anonymizing-Keystroke-Dynamics-Biometrics
-Spoofing and Anonymizing Keystroke Dynamics Biometrics Using a Raspberry Pi USB Gadget and Physical Unclonable Functions
+# Spoofing and Anonymizing Keystroke Dynamics Biometrics
+Spoofing i anonimizacja biometrii dynamiki klawiatury z wykorzystaniem urządzenia Raspberry Pi USB Gadget i nieklonowalnych funkcji Fizycznych (PUF).
 
-# Przygotowanie urządzenia pośredniczącego z wykorzystaniem Raspberry Pi
-Przygotowanie środowiska rozpoczęto od zainstalowania Rasberry Pi OS Lite na Rasberry Pi 4b zgodnie z oficjalną [d1](https://www.raspberrypi.com/documentation/computers/os.html). Następnie po podstawowej konfguracji systemu rozpoczęto pracę nad konfiguracją urządzenia jako USB Gadget/OTG.
+Poniższa dokumentacja opisuje proces powstawania mojej pracy inżynierskiej na zakończenie kursu Cyberbezpieczeństwo zaliczanego na Politechnice Wrocławskiej.
 
-## Konfiguracja Raspberry jako USB Gadget/OTG
-Pierwszym krokiem pozwalającym raspberry Pi działać jako klawiatura jest ustawienie portu USB C w tryb peryferyjny dodając do konfiguracji systemu w `/boot/firmware/config.txt` dodając `dtoverlay=dwc2,dr_mode=peripheral` oznacza to dodanie do Device Tree Overlay alternatywny układ kontrolera DesignWare USB2.0 oraz wymuszenie pracy jako urządzenie peryferyjne. [d2](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf?utm_source=kapa#page=7). Następnie w pliku `/boot/firmware/cmdline.txt` musimy załadować modułu dwc2 do obsługi kontrolera wyjścia USB oraz libcomposite do tworzenia wirtualnej klawiatury (dodanie modules-load=dwc2,libcomposite). Po restarcie urządzenia można zaobserwować utworzenia katalogu `/sys/kernel/config/usb_gadget/`.
+## Schemat
 
-Kolejnym krokiem jest utworzenie skryptu konfigurującego port jako klawiaturę używając ConfigFS w folderze `/usr/local/bin/`. Używając [d3](https://github.com/torvalds/linux/blob/master/Documentation/usb/gadget_configfs.rst), [d4](http://github.com/torvalds/linux/blob/master/Documentation/usb/gadget_hid.rstDocumentation/usb/gadget_hid.rst), [d5](https://www.rmedgar.com/blog/using-rpi-zero-as-keyboard-setup-and-device-definition/) utworzono skrypt `usb_gadget.sh` który wykonuje następujące czynności przy uruchomieniu w celach konfiguracyjnych:
-1. Tworzy katalog `rpi-keyboard` w `/sys/kernel/config/usb_gadget/`. Następne zdarzenia odbywają się relatywnie do tego katalogu.
-2. Zgodnie z dokumentacją [d1] ustawia `idVendor` na kod odpowiadający *Linux Fundation*. `idProduct` czyli typ urządzenia jest ustawiany na kod odpowiadający urządzeniu wielofunkcyjnemu. Wersja urządzenia `bcdDevice` jest ustawiona na 1.0.0, a standard USB (`bcdUSB`) ustawiany na USB 2.0 zgodnie z kontrolerem `dwc2`.
-3. Tworzone są katalogi `strings/0x409` gdzie kod ten oznacza jęzuk angielskim (en-US). W tym katalogu ustalane są ciągi znaków opisujące numer seryjny, nazwę producenta, nazwę produktu
-4. Tworzona jest główna (`c.1`) konfiguracja urządzenia w języku angielskim. Natępnie ustawiane jest maksymalne natężenie, które zgodnie z maksymalnym natężeniem na USB 2.0 zostało ustawione na 500 mA. Jednak zgodnie z dokumentacją Rapberry Pi 4 wymaga ona 3A do stabilnej pracy co może prowadzić do niestabilnej pracy. Ustawienie to jednak nie jest zawsze respektowane przez urządzenia a samo urządzenie nie pracuje na za pełnym obciżeniu
-5. Następnie następuje konfiguracja funkcji urządzenia jako Human Interface Device poprzez utworzenie `functions/hid.usb0`. Protokół `functions/hid.usb0/protocol` ustawiony na `1` oznacza klawiaturę, `subclass` ustawiony na `1` ustawia *Boot Interface Subclass* [d6](https://www.usb.org/sites/default/files/hid1_11.pdf). Następnie zgodnie ze standardem opisanym w [d6] `report_length` jest ustawiany na 8 bajtów
-6. Ustawiono `report_desc` na wartość podaną jako przykład w programie [HID Descriptor Tool](https://usb.org/document-library/hid-descriptor-tool)
-7. Zlinkowano funkcję klawiatury do głównego profilu oraz zapisano listę nazwy fizycznych układów które potrafią działać w trybie OTG (`/sys/class/udc`) do pliku UDC.
-8. Na końcu utworzono serwis `/etc/systemd/system/usb-gadget.service` uruchamiający skrypt. Po uruchomieniu serwisu nowa podłączony komputer rozpoznał nową klawiaturę.
+```mermaid
+flowchart LR
+    KB["Klawiatura USB"] -- "Kabel/2.4GHz" --> USB_A("Port USB-A")
 
-Ostarnim krokiem w konfiguracji Raspberry Pi jako pośrednika między klawiaturą a komputerem będzie stworzenie skryptu przekazującego wciśnięte klawisze do utworzonego w poprzednim kroku interfejsu (`relay.py`).
-Skrypt napisano w wersji python 3.13.5, dodatkową zależnością jest `python3-evdev` którą zainstalowano w systemie.
-1. Skrypt deklaruje mapowanie klawiszy oraz osobno klawiszy modyfikujących, plik urządzenia z którego będzie pobierać dane (weryfikacja i dopasowanie umożliwia wybranie użądzenia z listy `ls -l /dev/input/by-id/`) oraz pliku HID
-2. Następuje weryfikacja wybranego urządzenia i przechwycenie go za pomocą `EVIOCGRAB`.
-3. Blokowane jest też zamknięcie aplikacji przez kombinację Ctrl + C oraz dodawane jest zwolnienie `EVIOCGRAB` przy zamknięciu procesu
-4. Następnie skrypt przekazuje zgodnie ze standardem (1 bajt klawiszy modyfikujących + 1 bajt pusty + 6 bajtów wciśniętych klawiszy) raport mapując przyciski z `evdev` na standard HID
-5. Skrypt dodano jako serwis (`pi-keyboard.service`)
+    subgraph RPi ["Raspberry Pi 4B (Hardware-in-the-Middle)"]
+        USB_A --> RELAY["Skrypt relay.py<br>(przechwycenie evdev)"]
+        RELAY -- "Raport HID" --> HIDG["/dev/hidg0<br>(ConfigFS)"]
+        HIDG --> USB_C("Port USB-C OTG")
+    end
+
+    USB_C -- "Zasilanie + USB HID" --> PC_USB("Port USB PC")
+
+    subgraph PC ["Stacja Robocza (Cel)"]
+        PC_USB --> OS["System OS<br>('Pi USB Keyboard')"]
+        OS --> APP["Model Biometryczny"]
+    end
+```
+
+## Przygotowanie urządzenia pośredniczącego (Hardware-in-the-Middle)
+Stanowisko badawcze zrealizowano przy użyciu minikomputera Raspberry Pi 4 Model B pracującego pod kontrolą systemu [Raspberry Pi OS Lite (64-bit)](https://www.raspberrypi.com/documentation/computers/os.html). Urządzenie zostało skonfigurowane jako sprzętowy pośrednik pomiędzy fizyczną klawiaturą a badaną stacją roboczą (komputerem PC). W architekturze tej Raspberry Pi pełni rolę urządzenia typu USB Gadget / USB OTG, emulując sprzętową klawiaturę HID.
+
+### Konfiguracja interfejsu USB-C w trybie peryferyjnym (OTG)
+Domyślnie port USB-C w Raspberry Pi 4B służy wyłącznie jako wejście zasilania. Krokiem pozwalającym Raspberry Pi działać jako klawiatura jest aktywacja wbudowanego kontrolera OTG. Wprowadzono modyfikacje w plikach konfiguracyjnych systemu:
+
+1. `/boot/firmware/config.txt` dodano wpis:
+```
+dtoverlay=dwc2,dr_mode=peripheral
+```
+
+>Wpis ten ładuje nakładkę drzewa urządzeń (Device Tree Overlay) dla kontrolera Synopsys DesignWare Core 2.0 (`dwc2`) oraz wymusza pracę portu USB-C w trybie urządzenia peryferyjnego (**peripheral**) wykorzystano przy tym [Using OTG mode on Raspberry Pi SBCs](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf?utm_source=kapa#page=7).
+
+2. `/boot/firmware/cmdline.txt` dodano polecenie ładowania wymaganych modułów jądra podczas startu systemu:
+```
+modules-load=dwc2,libcomposite
+```
+>Moduł `dwc2` służy do obsługi wyjścia kontrolera, a `libcomposite` umożliwia dynamiczne tworzenie wielofunkcyjnych urządzeń USB za pośrednictwem wirtualnego systemu plików ConfigFS
+
+Po restarcie urządzenia można zaobserwować utworzenia katalogu `/sys/kernel/config/usb_gadget/`.
+
+### Emulacja klawiatury HID za pomocą ConfigFS
+
+Kolejnym krokiem było utworzenie skryptu konfigurującego port USB jako klawiaturę używając ConfigFS w folderze `/usr/local/bin/`. Używając dokumentacji [Linux USB gadget ConfigFS](https://github.com/torvalds/linux/blob/master/Documentation/usb/gadget_configfs.rst), [Linux USB gadget HID](http://github.com/torvalds/linux/blob/master/Documentation/usb/gadget_hid.rst) i blogu [Using rpi zero as keyboard setup and device definition](https://www.rmedgar.com/blog/using-rpi-zero-as-keyboard-setup-and-device-definition/) utworzono skrypt `/usr/local/bin/usb_gadget.sh` który wykonuje następujące czynności przy uruchomieniu w celach konfiguracyjnych:
+1. **Tworzenie struktury urządzenia**: Tworzy katalog `rpi-keyboard` w `/sys/kernel/config/usb_gadget/` (Następne zdarzenia odbywają się relatywnie do tego katalogu)
+
+2. **Definicję deskryptorów urządzenia** Zgodnie z dokumentacją [Linux USB gadget ConfigFS](https://github.com/torvalds/linux/blob/master/Documentation/usb/gadget_configfs.rst)
+    - Identyfikator producenta (`idVendor`): 0x1d6b (Linux Foundation)
+    - Identyfikator produktu (`idProduct`): 0x0104 (Multifunction Composite Gadget)
+    - Numer wersji urządzenia (`bcdDevice`): 0x0100 (wersja 1.0.0)
+    - Zgodność ze specyfikacją USB (`bcdUSB`): 0x0200 (standard USB 2.0).
+
+3. **Deskryptory ciągów znaków**. Tworzony jest katalog dla języka `strings/0x409` gdzie kod ten oznacza język angielski (en-US). Zdefiniowano numer seryjny, nazwę producenta (Raspberry Pi) oraz nazwę handlową emulowanego urządzenia (Pi USB Keyboard)
+
+4. **Konfiguracja zasilania**. Tworzona jest główna konfiguracja urządzenia w języku angielskim (`configs/c.1/strings/0x409`).
+    - Zadeklarowano maksymalny pobór prądu, które zgodnie ze standardem USB 2.0 ustawiono na maksymalną możliwą wartość 500 mA. Pole to stanowi deklarację logiczną dla systemu hosta. Stabilna praca jednostki RPi 4B przy większym obciążeniu wymaga zapewnienia odpowiedniej wydajności prądowej ze strony portu hosta (np. portu USB-C zgodnego z Power Delivery / 3A) lub zastosowania dedykowanego rozdzielacza zasilania OTG gdyż zgodnie z zaleceniami wymaga ona 3A do stabilnej pracy co może prowadzić do niestabilnej pracy. Ustawienie to jednak nie jest zawsze respektowane przez urządzenia a samo urządzenie nie pracuje na za pełnym obciążeniu
+
+5. **Definicja funkcji HID**. Następnie następuje konfiguracja funkcji urządzenia jako Human Interface Device poprzez utworzenie `functions/hid.usb0`. 
+    - Protokół `functions/hid.usb0/protocol` ustawiony na `1` oznacza klawiaturę, `subclass` ustawiony na `1` ustawia *Boot Interface Subclass* [Microsoft Word - HID1_11](https://www.usb.org/sites/default/files/hid1_11.pdf), co zapewnia kompatybilność urządzenia na poziomie BIOS/UEFI stacji bazowej.
+    - Zdefiniowano stałą długość raportu report_length = 8 bajtów.
+    - Wprowadzono binarny deskryptor raportu (`report_desc`) użyto w tym celu narzędzia [HID Descriptor Tool](https://usb.org/document-library/hid-descriptor-tool), gdzie wybrano przykładowy deskryptor zgodny ze specyfikacją USB HID 1.11 dla klawiatury w standardzie 6KRO (6-Key Rollover).
+
+6. **Aktywacja urządzenia**. Połączenie logiczne utworzonej funkcji z konfiguracją główną oraz powiązanie z kontrolerem UDC (USB Device Controller) poprzez zapis nazwy kontrolera z `/sys/class/udc` do węzła UDC. W efekcie w systemie powstaje plik znakowy `/dev/hidg0`
+7. Na końcu utworzono serwis `/etc/systemd/system/usb-gadget.service` uruchamiający skrypt `usb_gadget.sh`. Po uruchomieniu serwisu podłączony komputer rozpoznał Raspberry jako nową klawiaturę.
+
+### Oprogramowanie przekaźnika klawiatury
+Do przechwytywania fizycznych zdarzeń z podłączonej do Raspberry Pi klawiatury i przekazywania ich do emulowanego interfejsu /dev/hidg0 opracowano skrypt  `relay.py`
+
+>Skrypt napisano w wersji `python 3.13.5`, dodatkową zależnością jest `python3-evdev` którą zainstalowano w systemie.
+
+1. Skrypt deklaruje mapowanie klawiszy oraz osobno klawiszy modyfikujących, plik urządzenia z którego będzie pobierać dane (weryfikacja i dopasowanie umożliwia wybranie urządzenia z listy `ls -l /dev/input/by-id/`) oraz pliku HID
+2. Następuje weryfikacja wybranego urządzenia i przechwycenie go za pomocą wywoływania metody dev.grab() (odpowiednik ioctl `EVIOCGRAB`).
+3. Blokowane jest też zamknięcie aplikacji przez kombinację Ctrl + C oraz dodawane jest zwolnienie `EVIOCGRAB` przy zamknięciu procesu (`SIGTERM`)
+4. Skrypt na bieżąco śledzi stan klawiszy modyfikujących (jako maskę bitową w pierwszym bajcie) oraz zbiór aktywnych kodów klawiszy (do 6 jednoczesnych wciśnięć). Całość pakowana jest za pomocą modułu struct do 8-bajtowej ramki binarnej (`struct.pack('8B', modifier_state, 0, *keys)` 1 bajt klawiszy modyfikujących + 1 bajt pusty + 6 bajtów wciśniętych klawiszy) i mapując przyciski z `evdev` na standard HID do deskryptora `/dev/hidg0`
+5. Skrypt uruchamiany jest jako usługa systemowa pi-keyboard.service, posiadająca zależność od uprzedniego wystartowania interfejsu USB Gadget (Requires=usb-gadget.service).
     
+
+## Budowa modelu biometrycznej weryfikacji użytkownika
+Kluczowym elementem od którego rozpoczęto pracę jest stworzenie systemu rozpoznawania tożsamości użytkownika na podstawie dynamiki pisania na klawiaturze (ang. *Keystroke Dynamics*). Wstępne system oparto na architekturze rekurencyjnej sieci neuronowej LSTM działającej jako klasyfikator w zbiorze zamkniętym (ang. *Closed-Set Identification*). Model ten pozwolił na weryfikację struktury danych, jednak ze względu na ograniczoną liczbę próbek przypadających na jednego użytkownika osiągał niską dokładność na poziomie ok. 41%. 
+
+W związku z tym zdecydowano o zmianie na weryfikację Open-Set z wykorzystaniem uczenia metrycznego oraz warstwy Embeddings. Zamiast klasyfikować konkretnych, znanych z góry użytkowników, sieć uczy się przekształcać styl pisania w 128-wymiarowy wektor cech biometrycznych. Zmiana architektury pozwoliła na podniesienie skuteczności identyfikacji Top-1 do poziomu **93–95%** przy EER (Equal Error Rate) wynoszącym ok. 2%. Podejście to pozwoliło także na bezproblemowe rejestrowanie nowych użytkowników bez konieczności ponownego trenowania sieci neuronowej.
+
+### Pozyskanie i wstępne przetwarzanie danych
+Do treningu oraz ewaluacji modelu wykorzystano publiczny zbiór danych **Aalto University 136M Keystrokes Dataset** (*Large-Scale Human Typing Dataset*), udostępniony m.in. na platformie Kaggle [Large-Scale Human Typing Dataset](https://www.kaggle.com/datasets/mdnaimislam165436/large-scale-human-typing-dataset-136m-keystrokes). Bazę pobrano, a jej pliki przeniesiono do katalogu ze skryptem pod nazwą `files`.
+
+
+Skrypt `1_prepare_embedding_data.py` posiada zmienne konfiguracyjne ustawiające:
+- Katalogi wejściowe (`DATA_DIR`) w którym znajdują się pliki z bazy danych oraz wyjściowe (`OUTPUT_DIR`) do którego zostaną zapisane pliki embeding
+- Liczbę użytkowników w zbiorze treningowym (`TRAIN_USERS`) oraz ewaluacyjnym (`EVAL_USERS`)
+- Ziarno używane do generacji zdarzeń pseudolosowych (`RANDOM_SEED`) zapewniające pełną powtarzalność eksperymentów
+- Maksymalna długość sekwencji w pojedynczej próbce (`MAX_LEN = 80`)
+- Minimalna liczbę uderzeń klawiszy wymaganą do uznania zdania za kompletną próbkę (`MIN_SECTION_KEYSTROKES = 10`)
+- Minimalna liczbę poprawnych zdań wymaganą do zakwalifikowania użytkownika (`MIN_SECTIONS = 10`)
+
+
+Proces ekstrakcji rozpoczyna się od pobrania listy wszystkich plików znajdujących się we wskazanym katalogu z danymi i losowego przetasowania ich kolejności. Następnie skrypt selekcjonuje  grupy użytkowników: najpierw zbiór ewaluacyjny (`EVAL_USERS`), a z pozostałej puli zbiór treningowy (`TRAIN_USERS`). Dla każdego kandydata wykonywana jest następująca procedura:
+
+- Wpisy posiadające niepoprawne dane są odrzucane.
+- Dla każdego pliku odczytuje się próbki danego użytkownika jeżeli jest ich wystarczająco użytkownik zostaje dodany do grupy
+- W każdym pliku znajdują się teksty które użytkownik miał wpisać oraz dokładne czasy wciśnięcia danych klawiszy. Dane grupowane są według identyfikatora wpisywanego zdania (`TEST_SECTION_ID`). Sekcje krótsze niż `MIN_SECTION_KEYSTROKES` są pomijane, a dłuższe  skracane do `MAX_LEN` znaków.
+- Dla każdego wciśnięcia klawisza wyznaczane są trzy cechy czasowe:
+    - Czas przytrzymania klawisza (Hold Time) ograniczony w zakresie [0, 1000] ms
+    - Flight time czyli czas od puszczenia poprzedniego klawisza do wciśnięcia bieżącego w zakresie [-500, 2000] ms gdzie ujemny czas oznacza że użytkownik nie zdążył puścić poprzedniego klawisza przed wciśnięciem aktualnego (roll-over). Dla pierwszego znaku w zdaniu przyjmuje się wartość 0. Przed dalszym przetwarzaniem do wartości dodawany jest offset 500 przesuwający zakres do [0, 2500] ms. 
+    - Press-to-press czas pomiędzy kolejnymi wciśnięciami klawiszy, ograniczony do przedziału [0, 2000]
+- Ze względu na silną prawostronną skośność rozkładu czasów reakcji, na powyższych trzech cechach wykonywana jest transformacja logarytmiczna $\ln(1 + x)$.
+- kod klawisza ograniczany [0, 255] do którego dodawany jest offset 1 w celu przesunięcia zakresu do [1, 256] i odróżnienia sztucznie wypełnionych klawiszy w  sekwencji w późniejszym kroku.
+
+### Budowa tensorów i standaryzacja
+
+Po wybraniu użytkowników grupy treningowej oraz ewaluacyjnej sekcje o zmiennej długości są dopełniane zerami do stałego wymiaru `MAX_LEN` i pakowane w trzy struktury tablicowe:
+- timing - trójwymiarowy tensor cech czasowych zawierający czasy przytrzymania, flight i press-to-press `[N_sections, MAX_LEN, 3]`
+- keys - dwuwymiarowa macierz kodów klawiszy o wymiarach `[N_sections, MAX_LEN]`
+- user_id - jednowymiarowy wektor identyfikatorów użytkowników `[N_sections]`
+
+Następnie wyłącznie na zbiorze treningowym z pominięciem pozycji zawierających padding (`keys > 0`) – obliczana jest wartość średnia ($\mu$) oraz odchylenie standardowe ($\sigma$) dla każdej z trzech cech czasowych. Na ich podstawie przeprowadzana jest standaryzacja Z-score zarówno dla zbioru treningowego, jak i ewaluacyjnego (zapobiega to zjawisku wycieku danych, ang. *data leakage*).
+
+Gotowe tensory zapisywane są w skompresowanych archiwach `train.npz` oraz `eval_random.npz`. Dodatkowo generowany jest plik `meta.joblib`, przechowujący parametry skalowania (`mean`, `std`) oraz listę identyfikatorów użytkowników z obu zbiorów.
+
+### Podział walidacyjny i przygotowanie strumieni danych
+
+Skrypt `2_train_embedding.py` odpowiada za proces uczenia głębokiego. Po wczytaniu danych (`train.npz` i `eval.npz`) uzyskanych w poprzednich krokach skrypt odczytuje liczba klas w zbiorze treningowym, długość pojedyńczej sekwencji, liczbę cech czasowych.
+
+Zbiór treningowy dzielony jest w sposób stratyfikowany na dwa podzbiory: dla każdego użytkownika losowane są 2 sekcje trafiające do zbioru walidacyjnego (`validation_dataset`), natomiast pozostałe sekcje tworzą właściwy zbiór uczący (`train_dataset`). Dane opakowywane są w potoki `tf.data.Dataset` z podziałem na wsady (`BATCH_SIZE = 256`).
+
+### Architektura ekstraktora cech (Encodera)
+
+Ekstraktor cech został zaprojektowany jako jednowymiarowa sieć splotowa (**1D CNN**), przekształcająca sekwencję uderzeń w 128-wymiarowy wektor osadzenia.Wykonywane są do tego następujące czynności:
+- Ustawienie 2 wejść: sieć przyjmuje równolegle tensor czasów `timing` o kształcie `(80, 3)` oraz wektor klawiszy `keys` o kształcie `(80,)`.
+- Warstwa osadzeń zmienia kod klawisza na wektor na 16-wymiarowe gęste wektory cech (`KEY_EMBEDDING_DIM = 16`). Pozwala to uniknąć sztucznego wartościowania numerycznego kodów ASCII/Keycode. Wyjście warstwy łączone jest (`Concatenate`) z cechami czasowymi wzdłuż ostatniej osi, tworząc reprezentację o wymiarze 19 cech na każdy krok czasowy.
+- Następnie tworzony jest hierarchiczny stos splotowy (`Conv1D` + `LayerNormalization`) dane przechodzą przez trzy kolejne bloki splotowe z funkcją aktywacji ReLU oraz dopełnieniem `padding='same'`:
+    1. Pierwsza warstwa (64 filtry, rozmiar jądra $K=3$) analizuje lokalne sąsiedztwo 3 uderzeń, ekstrahując cechy na poziomie digramów i trygramów.
+    2. Druga warstwa (128 filtrów, rozmiar jądra $K=3$) operując na wyjściu warstwy pierwszej, rozszerza efektywne pole recepcyjne (ang. *Receptive Field*) do 5 uderzeń ($3 + 3 - 1 = 5$), co pozwala na analizę rytmiki na poziomie krótkich słów i sylab.
+    3. Trzecia warstwa (128 filtrów, rozmiar jądra $K=5$) rozszerza pole recepcyjne do 9 kolejnych wciśnięć ($5 + 5 - 1 = 9$), wychwytując globalne tempo pisania całych wyrazów i fraz.
+    
+    > Po każdej warstwie splotowej zastosowano **normalizację warstwową (`LayerNormalization`)**. Wybrano ją zamiast normalizacji wsadowej (`BatchNormalization`), ponieważ oblicza ona statystyki niezależnie dla każdej próbki, co gwarantuje identyczne działanie modelu podczas późniejszego wnioskowania na pojedynczych zdaniach w czasie rzeczywistym.
+- Dodawana jest maskowana agregacja. Na podstawie wektora `keys` nakłada maskę binarną odrzucającą pozycje paddingu (`keys == 0`), a następnie wylicza wartość średnią (`mean`) oraz maksymalną (`max`) z rzeczywistych uderzeń dla każdego ze 128 filtrów. Złączenie obu statystyk daje wektor 256-wymiarowy.
+- Regularyzacja i projekcja. Po zastosowaniu warstwy `Dropout(0.3)` warstwa gęsta (`Dense`) rzutuje 256 cech na docelowy 128-wymiarowy wektor wyjściowy (`typing_embedding`).
+
+### Uczenie metryczne i kompilacja modelu
+
+W celu wytrenowania encodera, na jego wyjściu dołączana jest tymczasowa głowica klasyfikacyjna `CosineClassifier` oraz funkcja straty z marginesem kątowym (wzorowana na architekturze **CosFace / Large Margin Cosine Loss**):
+- Wewnątrz warstwy `CosineClassifier` zarówno 128-wymiarowy wektor z encodera, jak i macierz wag reprezentujących klasy użytkowników są normalizowane w normie $L_2$ do długości jednostkowej. Ich iloczyn skalarny wyznacza kosinus kąta ($\cos\theta$) pomiędzy próbką a wzorcem danej klasy, który następnie mnożony jest przez współczynnik skali (`COSINE_SCALE = 30.0`).
+- Funkcja straty: etykiety użytkowników kodowane są w formacie *one-hot*. Od wartości podobieństwa kosinusowego dla prawdziwej klasy odejmowany jest stały margines bezpieczeństwa (`COSINE_MARGIN = 0.1`), a wynik podawany jest do funkcji entropii krzyżowej (*Categorical Crossentropy*). Wymusza to na sieci minimalizację wariancji wewnątrzklasowej (próbki tej samej osoby muszą leżeć znacznie bliżej siebie niż wynikałoby to ze zwykłej granicy decyzyjnej).
+
+- Tworzona jest warstwa z klasyfikatorem kosinusowym normalizująca do 1 wygenerowany wektor cech jak i wagi poszczególnych klas dzięki czemu uzyskujemy podobieństwo kosinusowe między próbką a wzorcem tożsamości pomnożone przez stałą `COSINE_SCALE`
+- Definiowana jest funkcja straty:
+    1. ID użytkownika jest przekształcane za pomocą podejścia *one-hot*
+    2. margines jest ustawiany na wartość kosinusa od prawidłowej klasy z odjęciem marginesu bezpieczeństwa `COSINE_MARGIN`
+Podejście to ma na celu wprowadzenie marginesu tak by klasa nie tylko była poprawnie rozpoznawana ale posiadała także znaczącą różnicę od innych klas
+
+Model kompilowany jest z optymalizatorem **Adam** (współczynnik uczenia $10^{-3}$) i trenowany przez maksymalnie `EPOCHS = 40` epok pod kontrolą dwóch mechanizmów:
+- `ReduceLROnPlateau`: redukuje współczynnik uczenia o połowę (`factor=0.5`), jeśli przez 2 epoki błąd walidacyjny (`val_loss`) nie ulegnie poprawie, co umożliwia precyzyjne osiągnięcie minimum lokalnego.
+- `EarlyStopping`: przerywa proces uczenia, gdy przez 4 kolejne epoki strata walidacyjna przestaje maleć, przywracając automatycznie zestaw wag z najlepszej epoki (`restore_best_weights=True`).
+
+Po zakończeniu treningu warstwa `CosineClassifier` (wraz z wagami przypisanymi do użytkowników treningowych) jest odrzucana. Na dysku zapisywany jest wyłącznie wyizolowany ekstraktor cech (`typing_encoder.keras`), gotowy do przeprowadzania ewaluacji w zbiorze otwartym oraz integracji z docelowym systemem detekcji i spoofingu.
+
+### Ewaluacja w zbiorze otwartym (Open-Set Evaluation) i metryki biometryczne
+
+Ewaluacja modelu realizowana jest przez funkcje `evaluate_open_set` i `evaluate_dataset` na zbiorze osób, które nie brały udziału w fazie uczenia (zbiór `eval_random.npz`). Proces ten składa się z dwóch etapów: rejestracji oraz weryfikacji.
+
+#### Procedura ewaluacyjna
+Dla każdego użytkownika testowego zbiór jego sekcji dzielony jest losowo na część referencyjną oraz testową:
+1. **Generowanie wektorów osadzeń (Embedding Extraction):** Wszystkie sekcje ze zbioru testowego przekazywane są do encodera, a uzyskane 128-wymiarowe wektory poddawane są normalizacji $L_2$ do długości jednostkowej.
+2. **Rejestracja profilu (Enrollment):** W oparciu o parametr `ENROLL_SIZES = (1, 3, 5, 8)` skrypt symuluje różne warianty wdrożeniowe.
+3. **Próby weryfikacyjne (Probes):** Pozostałe sekcje użytkownika stanowią próbki testowe.
+4. **Obliczanie podobieństwa:** Dla każdej próbki testowej obliczany jest iloczyn skalarny z centroidami wszystkich zarejestrowanych tożsamości, co ze względu na normalizację wektorów odpowiada czystemu podobieństwu kosinusowemu (ang. *Cosine Similarity*).
+5. **Uśrednianie wyników:** Aby wyeliminować wpływ losowego doboru zdań referencyjnych, cała procedura powtarzana jest wielokrotnie (`EVAL_REPEATS = 20`), a ostateczne wyniki podawane są wraz z odchyleniem standardowym.
+
+#### Zastosowane metryki jakości
+Skuteczność systemu oceniana jest za pomocą trzech kluczowych miar biometrycznych:
+
+* **Top-1 Accuracy (Dokładność identyfikacji rzędu 1):**
+  Odsetek prób, w których wektor testowy uzyskał najwyższe podobieństwo kosinusowe (maksymalną wartość iloczynu skalarnego) do prawidłowego centroidu przypisanego do danej tożsamości. Reprezentuje scenariusz, w którym system podejmuje jednoznaczną, w pełni trafną decyzję o tożsamości piszącego.
+* **Top-5 Accuracy (Dokładność identyfikacji rzędu 5):**
+  Odsetek prób, w których właściwa tożsamość znalazła się wśród 5 najbardziej zbliżonych szablonów biometrycznych. Metryka ta obrazuje jakość uporządkowania przestrzeni metrycznej i jest kluczowa w systemach wspomagania decyzji.
+* **Equal Error Rate (EER – Współczynnik zrównania błędów):**
+  Metryka weryfikacji biometrycznej wyznaczana za pomocą krzywej ROC (ang. *Receiver Operating Characteristic*). W procesie weryfikacji porównania dzielone są na:
+  - **Próby autentyczne (ang. *genuine*):** porównanie próbki testowej z centroidem jej faktycznego autora.
+  - **Próby intruza (ang. *impostor*):** porównanie próbki testowej z centroidami wszystkich pozostałych użytkowników.
+  
+  W zależności od przyjętego progu decyzyjnego system generuje błędy dwóch typów:
+  - **FAR (False Acceptance Rate / False Positive):** prawdopodobieństwo błędnego uznania intruza za prawowitego użytkownika.
+  - **FRR (False Rejection Rate / False Negative):** prawdopodobieństwo błędnego odrzucenia autentycznego użytkownika ($1 - \text{True Positive Rate}$).
+  
+  Wartość **EER** wyznacza punkt na krzywej ROC, w którym oba te współczynniki stają się sobie równe ($\text{FAR} = \text{FRR}$). Im niższa wartość współczynnika EER, tym większa zdolność dyskryminacyjna modelu. Osiągnięcie wartości EER na poziomie poniżej 2% potwierdza wysoką odporność systemu na przypadkowe pomyłki tożsamości.

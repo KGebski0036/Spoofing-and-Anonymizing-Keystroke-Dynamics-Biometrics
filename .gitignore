@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+
+model/venv/
+model/files/
+model/embedding_data*/

@@ -1,0 +1,154 @@
+import csv
+import glob
+import os
+import random
+
+import joblib
+import numpy as np
+import pandas as pd
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, 'files')
+OUTPUT_DIR = os.path.join(BASE_DIR, 'embedding_data_20k')
+
+TRAIN_USERS = 20_000
+EVAL_USERS = 80
+RANDOM_SEED = 42
+
+MAX_SECTION_LEN = 80
+MIN_SECTION_KEYSTROKES = 10
+MIN_SECTIONS = 10
+COLUMNS = ['TEST_SECTION_ID', 'KEYSTROKE_ID', 'PRESS_TIME', 'RELEASE_TIME', 'KEYCODE']
+
+
+def participant_id(path):
+    return os.path.basename(path).split('_')[0]
+
+
+def read_sections(path):
+    try:
+        events = pd.read_csv(
+            path,
+            sep='\t',
+            usecols=COLUMNS,
+            encoding='latin-1',
+            quoting=csv.QUOTE_NONE,
+            on_bad_lines='skip',
+        )
+    except (OSError, ValueError, pd.errors.ParserError):
+        return []
+
+    events = events.apply(pd.to_numeric, errors='coerce').dropna()
+    sections = []
+    for _, section in events.groupby('TEST_SECTION_ID', sort=False):
+        if len(section) < MIN_SECTION_KEYSTROKES:
+            continue
+
+        section = section.sort_values(['PRESS_TIME', 'KEYSTROKE_ID']).iloc[:MAX_SECTION_LEN]
+        press = section['PRESS_TIME'].to_numpy(dtype=np.float64)
+        release = section['RELEASE_TIME'].to_numpy(dtype=np.float64)
+
+        hold = np.clip(release - press, 0, 1000)
+        flight = np.zeros_like(press)
+        flight[1:] = press[1:] - release[:-1]
+        flight = np.clip(flight, -500, 2000)
+        press_press = np.zeros_like(press)
+        press_press[1:] = np.diff(press)
+        press_press = np.clip(press_press, 0, 2000)
+
+        timing = np.log1p(np.stack([hold, flight + 500, press_press], axis=1)).astype(np.float32)
+        keys = (np.clip(section['KEYCODE'].to_numpy(), 0, 254) + 1).astype(np.int16)
+        sections.append((timing, keys))
+    return sections
+
+
+def collect_users(paths, wanted, min_sections):
+    users = []
+    for index, path in enumerate(paths, start=1):
+        sections = read_sections(path)
+        if len(sections) >= min_sections:
+            users.append((participant_id(path), sections))
+            if len(users) == wanted:
+                break
+        if index % 1000 == 0:
+            print(f'   Scanned {index:,} files, kept {len(users):,} participants.')
+    return users
+
+
+def pack(users):
+    total = sum(len(sections) for _, sections in users)
+    timing = np.zeros((total, MAX_SECTION_LEN, 3), dtype=np.float32)
+    keys = np.zeros((total, MAX_SECTION_LEN), dtype=np.int16)
+    user_index = np.zeros(total, dtype=np.int32)
+
+    row = 0
+    for index, (_, sections) in enumerate(users):
+        for section_timing, section_keys in sections:
+            length = len(section_keys)
+            timing[row, :length] = section_timing
+            keys[row, :length] = section_keys
+            user_index[row] = index
+            row += 1
+    return timing, keys, user_index
+
+def apply_scaler(timing, keys, mean, std):
+    scaled = (timing - mean) / std
+    scaled[keys == 0] = 0
+    return scaled.astype(np.float32)
+
+def main():
+    all_files = sorted(glob.glob(os.path.join(DATA_DIR, '*.txt')))
+    if not all_files:
+        raise FileNotFoundError(f"No .txt files found in '{DATA_DIR}'.")
+    rng = random.Random(RANDOM_SEED)
+
+    print('1. Selecting random evaluation participants')
+    evaluation_pool = all_files[:]
+    rng.shuffle(evaluation_pool)
+    eval_users = collect_users(evaluation_pool, EVAL_USERS, MIN_SECTIONS)
+    if len(eval_users) < 2:
+        raise ValueError('At least two evaluation participants are required.')
+    print(f'   Evaluation participants: {len(eval_users)}')
+
+    print('2. Selecting training participants (disjoint from evaluation)')
+    eval_ids = {user_id for user_id, _ in eval_users}
+    train_pool = [path for path in all_files if participant_id(path) not in eval_ids]
+    rng.shuffle(train_pool)
+    train_users = collect_users(train_pool, TRAIN_USERS, MIN_SECTIONS)
+    if not train_users:
+        raise ValueError('No training participants met the section requirements.')
+    print(f'   Training participants: {len(train_users):,}')
+
+    print('3. Building padded arrays and scaling from training data only')
+    train_timing, train_keys, train_user_id = pack(train_users)
+    eval_timing, eval_keys, eval_user_id = pack(eval_users)
+
+    valid_steps = train_timing[train_keys > 0]
+    mean = valid_steps.mean(axis=0).astype(np.float32)
+    std = (valid_steps.std(axis=0) + 1e-6).astype(np.float32)
+
+    train_timing = apply_scaler(train_timing, train_keys, mean, std)
+    eval_timing = apply_scaler(eval_timing, eval_keys, mean, std)
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    np.savez(os.path.join(OUTPUT_DIR, 'train.npz'),
+             timing=train_timing, keys=train_keys, user=train_user_id)
+    np.savez(os.path.join(OUTPUT_DIR, 'eval.npz'),
+             timing=eval_timing, keys=eval_keys, user=eval_user_id)
+
+    joblib.dump(
+        {
+            'mean': mean,
+            'std': std,
+            'train_user_ids': [user_id for user_id, _ in train_users],
+            'eval_user_ids': [user_id for user_id, _ in eval_users],
+        },
+        os.path.join(OUTPUT_DIR, 'meta.joblib'),
+    )
+    print(f"Saved {len(train_user_id):,} training sections and {len(eval_user_id):,} evaluation sections "
+          f"to '{OUTPUT_DIR}'.")
+
+
+if __name__ == '__main__':
+    main()
