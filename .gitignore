@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 .venv/
 
-model/venv/
-model/files/
-model/embedding_data*/
+verification_model/venv/
+verification_model/files/
+verification_model/embedding_data*/verification_model/files/
+verification_model/embedding_data*/
+verification_model/user_profile.npz
