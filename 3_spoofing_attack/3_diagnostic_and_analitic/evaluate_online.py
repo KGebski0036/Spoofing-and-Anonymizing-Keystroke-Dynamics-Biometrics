@@ -2,7 +2,6 @@ import argparse
 import importlib.util
 import json
 import os
-import sys
 from pathlib import Path
 
 import joblib
@@ -10,10 +9,11 @@ import numpy as np
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
 
+from settings import *
 
 def load_data():
     meta = joblib.load(META_PATH)
-    with np.load(DATA) as data:
+    with np.load(EVALUATION_DATA_PATH) as data:
         timing, keys, users = (data[name].copy() for name in ('timing', 'keys', 'user'))
     mean, std = np.asarray(meta['mean']), np.asarray(meta['std'])
     return timing, keys, users, mean, std

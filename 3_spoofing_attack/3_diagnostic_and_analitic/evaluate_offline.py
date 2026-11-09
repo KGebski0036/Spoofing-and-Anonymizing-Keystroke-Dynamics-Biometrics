@@ -12,13 +12,10 @@ import tensorflow as tf
 
 from settings import *
 
-# Podpięcie skryptów malinki do wygenerowania harmonogramu offline
 CURRENT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CURRENT_DIR.parent
-sys.path.insert(0, str(PROJECT_ROOT))
 
-sys.path.insert(0, str(PROJECT_ROOT / ATTACK_PI_SITE_DIR))
-import experiment_schedule as schedule
+from shared_logic import experiment_schedule as schedule
 
 def load_data():
     meta = joblib.load(META_PATH)

@@ -1,11 +1,9 @@
 import csv
-import glob
 import json
 import os
 import sys
 from pathlib import Path
 
-import joblib
 import numpy as np
 import tensorflow as tf
 from sklearn.metrics import roc_curve
@@ -15,49 +13,8 @@ from tensorflow.keras.layers import (
     Concatenate, Conv1D, Dense, Dropout, Embedding, Input, LayerNormalization,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from model_setting import *
-
-
-@tf.keras.utils.register_keras_serializable(package='keystroke')
-class MaskedPooling(tf.keras.layers.Layer):
-    def call(self, inputs):
-        features, keys = inputs
-        mask = tf.cast(tf.not_equal(keys, 0), features.dtype)[..., None]
-        count = tf.maximum(tf.reduce_sum(mask, axis=1), 1.0)
-        mean = tf.reduce_sum(features * mask, axis=1) / count
-        maximum = tf.reduce_max(features + (mask - 1.0) * 1e4, axis=1)
-        return tf.concat([mean, maximum], axis=-1)
-
-    def compute_output_shape(self, input_shape):
-        return (input_shape[0][0], input_shape[0][-1] * 2)
-
-
-@tf.keras.utils.register_keras_serializable(package='keystroke')
-class CosineClassifier(tf.keras.layers.Layer):
-    def __init__(self, classes, scale=COSINE_SCALE, **kwargs):
-        super().__init__(**kwargs)
-        self.classes = classes
-        self.scale = scale
-
-    def build(self, input_shape):
-        self.weights_matrix = self.add_weight(
-            name='class_weights',
-            shape=(input_shape[-1], self.classes),
-            initializer='glorot_uniform',
-        )
-
-    def call(self, inputs):
-        embeddings = tf.math.l2_normalize(inputs, axis=-1)
-        class_weights = tf.math.l2_normalize(self.weights_matrix, axis=0)
-        return self.scale * tf.matmul(embeddings, class_weights)
-
-    def get_config(self):
-        config = super().get_config()
-        config.update({'classes': self.classes, 'scale': self.scale})
-        return config
+from settings import *
+from shared_logic import MaskedPooling, CosineClassifier
 
 
 def build_encoder(sequence_length, feature_count):
@@ -173,14 +130,12 @@ def load_datasets():
     if not os.path.isfile(train_path):
         raise FileNotFoundError(f"Training data not found: '{train_path}'.")
 
-    train = dict(np.load(train_path))
-    eval_paths = sorted(glob.glob(os.path.join(EMBEDDING_DATA_DIR, 'eval_*.npz')))
-    if not eval_paths:
-        raise FileNotFoundError(f"No eval_*.npz files found in '{EMBEDDING_DATA_DIR}'.")
+    if not os.path.isfile(EVALUATION_DATA_PATH):
+        raise FileNotFoundError(f"Evaluation data not found: '{EVALUATION_DATA_PATH}'.")
 
+    train = dict(np.load(train_path))
     evaluation_sets = {
-        os.path.splitext(os.path.basename(path))[0]: dict(np.load(path))
-        for path in eval_paths
+        'eval_random': dict(np.load(EVALUATION_DATA_PATH))
     }
     return train, evaluation_sets
 
@@ -227,7 +182,7 @@ def evaluate_dataset(encoder, eval_name, evaluation, rng):
           f'median {median_keys} keystrokes per section):')
 
     results = []
-    for enroll_size in ENROLL_SIZES:
+    for enroll_size in ENROLL_SIZES_TO_TEST:
         result = evaluate_open_set(embeddings, evaluation['user'], enroll_size, EVAL_REPEATS, rng)
         if result is None:
             continue
@@ -268,9 +223,8 @@ def main():
     train, evaluation_sets = load_datasets()
     encoder = train_encoder(train, rng)
 
-    encoder_path = os.path.join(EMBEDDING_DATA_DIR, 'typing_encoder.keras')
-    encoder.save(encoder_path)
-    print(f"Encoder saved to '{encoder_path}'.")
+    encoder.save(ENCODER_PATH)
+    print(f"Encoder saved to '{ENCODER_PATH}'.")
 
     results = evaluate_all(encoder, evaluation_sets, rng)
     save_results(results)

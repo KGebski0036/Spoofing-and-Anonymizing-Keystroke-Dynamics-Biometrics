@@ -9,9 +9,10 @@ import sys
 import threading
 import time
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from settings import *
+from shared_logic import experiment_schedule as schedule
 
 REMOTE_UPLOAD = """\
 import json, os, sys
@@ -24,14 +25,11 @@ for name, contents in json.load(sys.stdin).items():
     with (directory / name).open('x', encoding='utf-8') as file:
         file.write(contents)
 """
-sys.path.insert(0, str(ATTACK_DIR / 'typing_test'))
-import experiment_schedule as schedule
 
 def save_json(path, data):
     descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
         json.dump(data, file, indent=2, allow_nan=False)
-
 
 def validate_config(config):
     users = config['target_user_ids']
@@ -90,23 +88,26 @@ def trial_matrix(config):
                            'condition': condition, 'target_user': user, 'source_user': source_user,
                            'phrase_index': phrase_index, 'seed': seed, 'text': text}
 
+
 def create_artifacts(config, run_dir):
     profiles, centroids = {}, {}
     for user in config['target_user_ids']:
         profile_path = run_dir / f'profile_{user}.json'
-        subprocess.run([sys.executable, str(PROFILE_SCRIPT), 'profile', '--user', str(user),
+        subprocess.run([sys.executable, str(PROFILE_SCRIPT), '--user', str(user),
                         '--output', str(profile_path)], check=True, timeout=START_TIMEOUT)
+        
         profiles[user] = json.loads(profile_path.read_text(encoding='utf-8'))
         if profiles[user]['user_id'] != user:
             raise ValueError(f'Profile provenance mismatch for user {user}.')
+            
         centroid_path = run_dir / f'centroid_{user}.npy'
         subprocess.run([sys.executable, str(CENTROID_SCRIPT), '--user', str(user),
                         '--output', str(centroid_path)], check=True, timeout=START_TIMEOUT)
+                        
         if not centroid_path.is_file():
             raise FileNotFoundError(
                 f'Centroid generator {CENTROID_SCRIPT} exited successfully but did not create '
-                f'{centroid_path} for user {user}. Ensure the Windows copy of '
-                '3_generate_centroid.py supports --user and --output, and check its console output.'
+                f'{centroid_path} for user {user}.'
             )
         centroids[user] = centroid_path
     return profiles, centroids
@@ -126,11 +127,13 @@ def execute_trial(args, run_dir, remote_dir, trial, profiles, centroids):
     events = schedule.generate(trial['text'], profiles[source], seed, 'empirical')
     expected_keys = [event['key'] for event in events[:80]]
     result_path = run_dir / f'{trial["trial_id"]}.json'
+    
     command = [sys.executable, '-u', str(VERIFIER_SCRIPT), '--user', str(user),
                '--centroid', str(centroids[user]), '--trial-id', trial['trial_id'],
                '--result', str(result_path), '--expected-keys-stdin']
     if args.trace:
         command.extend(['--trace', str(run_dir / f'{trial["trial_id"]}_receiver.json')])
+        
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, bufsize=1)
     try:
@@ -138,21 +141,28 @@ def execute_trial(args, run_dir, remote_dir, trial, profiles, centroids):
         process.stdin.close()
         process.stdin = None
         wait_ready(process, START_TIMEOUT)
+        
         remote_input = str(PurePosixPath(remote_dir) / f'profile_{source}.json')
+        remote_script = str(PurePosixPath(args.pi_repo) / 'raspberry_site' / 'send_usb_keystrokes.py')
         remote_command = ['timeout', '--signal=TERM', '--kill-after=5', str(TRIAL_TIMEOUT - 15),
-                          'python3', str(PurePosixPath(args.pi_repo) / 'spoofing_attack' / 'typing_test' / '4_send_attack.py'),
+                          'python3', remote_script,
                           '--profile', remote_input, '--seed', str(seed), '--trial-id', trial['trial_id'],
                           '--host', args.host_ip, '--text', trial['text']]
+                          
         if args.trace:
             remote_command.extend(['--trace', str(PurePosixPath(remote_dir) / f'{trial["trial_id"]}_sender.json')])
+            
         ssh_command(args.pi_ssh, remote_command, timeout=TRIAL_TIMEOUT)
         output, _ = process.communicate(timeout=TRIAL_TIMEOUT)
+        
         if process.returncode:
             raise RuntimeError(f'Verifier exited {process.returncode}: {output}')
+            
         result = json.loads(result_path.read_text(encoding='utf-8'))
         if result['trial_id'] != trial['trial_id'] or result['target_user_id'] != user or result['event_count'] != len(expected_keys):
             raise ValueError('Verifier result does not match the expected trial.')
         return result
+        
     finally:
         if process.poll() is None:
             process.terminate()
@@ -165,17 +175,17 @@ def execute_trial(args, run_dir, remote_dir, trial, profiles, centroids):
             process.stdout.close()
 
 
-def summarize(records, planned):
+def summarize(records, planned, threshold):
     conditions = {}
     for record in records:
         group = conditions.setdefault(record['condition'], {'completed': 0, 'failed': 0, 'above_reference': 0})
         if record['status'] == 'completed':
             group['completed'] += 1
-            group['above_reference'] += int(record['score'] >= VERIFICATION_THRESHOLD)
+            group['above_reference'] += int(record['score'] >= threshold)
         else:
             group['failed'] += 1
     return {'planned': planned, 'recorded': len(records), 'unattempted': planned - len(records),
-            'conditions': conditions, 'threshold': VERIFICATION_THRESHOLD,
+            'conditions': conditions, 'threshold': threshold,
             'threshold_note': 'Exploratory offline threshold; not hardware-calibrated or genuine-user accuracy.'}
 
 
@@ -185,7 +195,7 @@ def append_record(path, record):
         file.write(json.dumps(record, allow_nan=False) + '\n')
 
 
-def main():
+def parse_arguments():
     parser = argparse.ArgumentParser(description='Run online Raspberry Pi verification trials from Windows.')
     parser.add_argument('--pi-ssh', required=True, help='Preconfigured SSH user and hostname.')
     parser.add_argument('--pi-repo', required=True, help='Absolute Raspberry Pi repository path.')
@@ -194,6 +204,7 @@ def main():
     parser.add_argument('--trace', action='store_true', help='Save sensitive local receiver and Pi sender traces.')
     parser.add_argument('--max-trials', type=int, help='Run only the first N trials for a pilot.')
     args = parser.parse_args()
+    
     if args.pi_data_dir is None:
         args.pi_data_dir = str(PurePosixPath(args.pi_repo).parent / 'spoofing-private')
     if not PurePosixPath(args.pi_repo).is_absolute() or not PurePosixPath(args.pi_data_dir).is_absolute():
@@ -204,13 +215,18 @@ def main():
         ipaddress.IPv4Address(args.host_ip)
     except ipaddress.AddressValueError as error:
         parser.error(str(error))
-    config = validate_config(json.loads(ATTACK_CONFIG_PATH.read_text(encoding='utf-8')))
+        
+    return args
+
+
+def setup_run_environment(args, config):
     ATTACK_RESULTS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     run_dir = ATTACK_RESULTS_DIR / f'run-{uuid.uuid4().hex}'
     run_dir.mkdir(mode=0o700)
     try:
         profiles, centroids = create_artifacts(config, run_dir)
         remote_dir = upload_artifacts(args, run_dir, profiles)
+        return run_dir, remote_dir, profiles, centroids
     except (Exception, KeyboardInterrupt) as error:
         detail = {'stage': 'setup', 'error': str(error)}
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
@@ -220,14 +236,20 @@ def main():
         if 'stderr' in detail:
             print(f"Subprocess stderr:\n{detail['stderr']}", file=sys.stderr, flush=True)
         raise
+
+
+def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids):
+    threshold = config['calibration_threshold']
     trials = list(trial_matrix(config))
     if args.max_trials is not None:
         trials = trials[:args.max_trials]
+        
     manifest = {'config': config, 'run_id': run_dir.name, 'remote_dir': remote_dir,
                 'host_ip': args.host_ip, 'pi_ssh': args.pi_ssh,
                 'planned_trials': len(trials),
-                'threshold': VERIFICATION_THRESHOLD, 'trace_enabled': args.trace, 'python_version': sys.version}
+                'threshold': threshold, 'trace_enabled': args.trace, 'python_version': sys.version}
     save_json(run_dir / 'manifest.json', manifest)
+    
     records = []
     try:
         for trial in trials:
@@ -248,12 +270,20 @@ def main():
                 if 'stderr' in record:
                     print(f"Subprocess stderr:\n{record['stderr']}", file=sys.stderr, flush=True)
                 raise
+                
             records.append(record)
             append_record(run_dir / 'trials.jsonl', record)
             print(f"{record['trial_id']}: {record['score']:.6f}", flush=True)
     finally:
-        save_json(run_dir / 'summary.json', summarize(records, len(trials)))
+        save_json(run_dir / 'summary.json', summarize(records, len(trials), threshold))
         print(f'Results: {run_dir}', flush=True)
+
+
+def main():
+    args = parse_arguments()
+    config = validate_config(json.loads(ATTACK_CONFIG_PATH.read_text(encoding='utf-8')))
+    run_dir, remote_dir, profiles, centroids = setup_run_environment(args, config)
+    run_all_trials(args, config, run_dir, remote_dir, profiles, centroids)
 
 
 if __name__ == '__main__':

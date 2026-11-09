@@ -1,5 +1,3 @@
-from pathlib import Path
-
 def key_report(character):
     if 'a' <= character <= 'z':
         modifier, keycode = 0, ord(character) - ord('a') + 4

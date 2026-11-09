@@ -2,27 +2,18 @@ import csv
 import glob
 import os
 import random
-import sys
-from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from model_setting import *
-
-from keystroke_features import timing_features
-
+from settings import *
+from shared_logic import timing_features
 
 COLUMNS = ['TEST_SECTION_ID', 'KEYSTROKE_ID', 'PRESS_TIME', 'RELEASE_TIME', 'KEYCODE']
 
-
 def participant_id(path):
     return os.path.basename(path).split('_')[0]
-
 
 def read_sections(path):
     try:
@@ -52,7 +43,6 @@ def read_sections(path):
         sections.append((timing, keys))
     return sections
 
-
 def collect_users(paths, wanted, min_sections):
     users = []
     for index, path in enumerate(paths, start=1):
@@ -64,7 +54,6 @@ def collect_users(paths, wanted, min_sections):
         if index % 1000 == 0:
             print(f'   Scanned {index:,} files, kept {len(users):,} participants.')
     return users
-
 
 def pack(users):
     total = sum(len(sections) for _, sections in users)
@@ -124,7 +113,7 @@ def main():
     os.makedirs(EMBEDDING_DATA_DIR, exist_ok=True)
     np.savez(os.path.join(EMBEDDING_DATA_DIR, 'train.npz'),
              timing=train_timing, keys=train_keys, user=train_user_id)
-    np.savez(os.path.join(EMBEDDING_DATA_DIR, 'eval.npz'),
+    np.savez(os.path.join(EMBEDDING_DATA_DIR, EVALUATION_DATA_PATH.name),
              timing=eval_timing, keys=eval_keys, user=eval_user_id)
 
     joblib.dump(

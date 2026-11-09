@@ -12,7 +12,7 @@ import numpy as np
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
 
-from keystroke_features import timing_features
+from shared_logic import MaskedPooling, timing_features
 
 from settings import *
 
@@ -35,20 +35,6 @@ PUNCTUATION_KEYS = {
     ']': 221, '}': 221, "'": 222, '"': 222,
 }
 SHIFTED_DIGITS = ')!@#$%^&*('
-
-
-@tf.keras.utils.register_keras_serializable(package='keystroke')
-class MaskedPooling(tf.keras.layers.Layer):
-    def call(self, inputs):
-        features, keys = inputs
-        mask = tf.cast(tf.not_equal(keys, 0), features.dtype)[..., None]
-        count = tf.maximum(tf.reduce_sum(mask, axis=1), 1.0)
-        mean = tf.reduce_sum(features * mask, axis=1) / count
-        maximum = tf.reduce_max(features + (mask - 1.0) * 1e4, axis=1)
-        return tf.concat([mean, maximum], axis=-1)
-
-    def compute_output_shape(self, input_shape):
-        return (input_shape[0][0], input_shape[0][-1] * 2)
 
 
 def dataset_key(key):

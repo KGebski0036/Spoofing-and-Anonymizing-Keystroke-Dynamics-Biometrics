@@ -1,12 +1,16 @@
 import argparse
 import json
 import os
-import socket
 import signal
+import socket
+import sys
 import time
 from pathlib import Path
 
-import experiment_schedule as schedule
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from settings import *
+from shared_logic import experiment_schedule as schedule
 import hid_keyboard as simulator
 
 
@@ -33,20 +37,25 @@ def send_schedule(device, events, clock=time.monotonic, sleep=time.sleep):
             remaining = start + offset / 1000 - clock()
             if remaining > 0:
                 sleep(remaining)
+                
             if press:
                 held.add(key)
             else:
                 held.remove(key)
+                
             hid_keys = sorted(simulator.key_report(schedule.key_character(code))[2] for code in held)
             report = bytes([0, 0] + hid_keys + [0] * (6 - len(hid_keys)))
+            
             before = clock()
             simulator.write_report(device, report)
             after = clock()
+            
             writes.append({'key': key, 'action': 'press' if press else 'release',
                            'planned_ms': offset, 'before_ms': (before - start) * 1000,
                            'after_ms': (after - start) * 1000})
     finally:
-        simulator.write_report(device, simulator.EMPTY_REPORT)
+        simulator.write_report(device, EMPTY_REPORT)
+        
     return writes
 
 
@@ -57,7 +66,8 @@ def main():
     signal.signal(signal.SIGTERM, interrupt_on_termination)
     if hasattr(signal, 'SIGHUP'):
         signal.signal(signal.SIGHUP, interrupt_on_termination)
-    parser = argparse.ArgumentParser(description=__doc__)
+        
+    parser = argparse.ArgumentParser(description='Simulate empirical typing dynamics over USB HID.')
     parser.add_argument('--profile', type=Path, required=True)
     parser.add_argument('--text', required=True)
     parser.add_argument('--seed', type=int, default=0)
@@ -65,21 +75,27 @@ def main():
     parser.add_argument('--host', required=True)
     parser.add_argument('--trace', type=Path, help='Opt-in sensitive trace; must not already exist.')
     args = parser.parse_args()
+    
+    if args.trace and args.trace.exists():
+        raise FileExistsError(f'Trace already exists: {args.trace}')
+        
     source = json.loads(args.profile.read_text(encoding='utf-8'))
     events = schedule.generate(args.text, source, args.seed, 'empirical')
     payload = {'trial_id': args.trial_id, 'mode': 'empirical', 'seed': args.seed,
                'events': events}
-    if args.trace and args.trace.exists():
-        raise FileExistsError(f'Trace already exists: {args.trace}')
 
-    with simulator.HID_PATH.open('wb', buffering=0) as device:
-        with socket.create_connection((args.host, simulator.HOST_PORT), timeout=simulator.SOCKET_TIMEOUT) as connection:
+    with HID_PATH.open('wb', buffering=0) as device:
+        with socket.create_connection((args.host, HOST_PORT), timeout=SOCKET_TIMEOUT) as connection:
             connection.sendall(b'START_TEST')
             simulator.wait_for_ack(connection)
+            
             payload['writes'] = send_schedule(device, events)
+            
             connection.sendall(b'END_TEST')
+            
     if args.trace:
         save_trace(args.trace, payload)
+        
     print(f"TRIAL {args.trial_id}: seed={args.seed} keys={len(events)} "
           f"writes={len(payload['writes'])}")
 

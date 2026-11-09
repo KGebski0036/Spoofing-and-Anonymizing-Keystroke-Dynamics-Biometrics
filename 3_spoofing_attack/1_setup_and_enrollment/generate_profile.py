@@ -29,7 +29,7 @@ def load_data():
 
 
 def save_json(path, value):
-    # Zapisuje plik z bezpiecznymi uprawnieniami (tylko odczyt/zapis dla właściciela)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
         json.dump(value, file, indent=2, allow_nan=False)
