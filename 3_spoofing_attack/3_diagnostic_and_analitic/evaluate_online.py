@@ -1,0 +1,154 @@
+import argparse
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import joblib
+import numpy as np
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
+import tensorflow as tf
+
+
+def load_data():
+    meta = joblib.load(META_PATH)
+    with np.load(DATA) as data:
+        timing, keys, users = (data[name].copy() for name in ('timing', 'keys', 'user'))
+    mean, std = np.asarray(meta['mean']), np.asarray(meta['std'])
+    return timing, keys, users, mean, std
+
+
+def verifier_module():
+    spec = importlib.util.spec_from_file_location('experiment_verifier', VERIFIER_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def summary(values):
+    values = np.asarray(values, dtype=float)
+    if not len(values):
+        raise ValueError('Cannot summarize an empty set.')
+    rng = np.random.default_rng(42)
+    bootstrap_medians = np.median(rng.choice(values, size=(1000, len(values)), replace=True), axis=1)
+    return {
+        'count': len(values), 'min': float(np.min(values)),
+        'p05': float(np.percentile(values, 5)), 'median': float(np.median(values)),
+        'p95': float(np.percentile(values, 95)), 'max': float(np.max(values)),
+        'median_bootstrap_95': np.percentile(bootstrap_medians, [2.5, 97.5]).tolist()
+    }
+
+
+def timing_summary(events):
+    press = np.array([event['press_ms'] for event in events])
+    release = np.array([event['release_ms'] for event in events])
+    flights = press[1:] - release[:-1]
+    return {
+        'hold_ms': summary(release - press),
+        'flight_ms': summary(flights),
+        'press_to_press_ms': summary(np.diff(press)),
+        'overlap_fraction': float(np.mean(flights < 0)),
+        'nonpositive_flight_fraction': float(np.mean(flights <= 0.001)),
+        'hold_at_200ms_fraction': float(np.mean(np.isclose(release - press, 200, atol=.001))),
+    }
+
+
+def embed(model, timing, keys):
+    result = model({'timing': timing, 'keys': keys.astype(np.int32)}, training=False).numpy()
+    norms = np.linalg.norm(result, axis=1)
+    if result.ndim != 2 or result.shape[1] != 128 or np.any(~np.isfinite(norms)) or np.any(norms == 0):
+        raise ValueError('Encoder returned invalid embeddings.')
+    return result / norms[:, None], result
+
+
+def evaluate_traces(sender_path, receiver_path):
+    sender = json.loads(sender_path.read_text(encoding='utf-8'))
+    receiver = json.loads(receiver_path.read_text(encoding='utf-8'))
+    
+    if sender['trial_id'] != receiver['trial_id']:
+        raise ValueError('Sender and receiver trial IDs differ.')
+        
+    intended, captured = sender['events'][:80], receiver['events']
+    
+    if [event['key'] for event in intended] != [event['key'] for event in captured]:
+        mismatch = next((index for index, (a, b) in enumerate(zip(intended, captured))
+                         if a['key'] != b['key']), min(len(intended), len(captured)))
+        raise ValueError(f'Captured sequence differs at index {mismatch}; '
+                         f'intended {len(intended)} events, captured {len(captured)}.')
+                         
+    if len(intended) < 10:
+        raise ValueError('At least 10 events are required for verification.')
+        
+    verifier = verifier_module()
+    _, _, _, mean, std = load_data()
+    model = tf.keras.models.load_model(ENCODER_PATH)
+    centroid = np.load(CENTROID_PATH)
+    
+    scores = []
+    for events in (intended, captured):
+        tuples = [(event['press_ms'] / 1000, event['release_ms'] / 1000, event['key']) for event in events]
+        x, k = verifier.prepare_input(tuples, mean, std)
+        vector, _ = embed(model, x, k)
+        scores.append(float(vector[0] @ centroid))
+        
+    if not np.isclose(scores[1], receiver['score'], atol=1e-5):
+        raise ValueError('Receiver trace score does not match the current model and capture.')
+        
+    origin_intended = intended[0]['press_ms']
+    origin_captured = captured[0]['press_ms']
+    
+    press_errors = [(b['press_ms'] - origin_captured) - (a['press_ms'] - origin_intended)
+                    for a, b in zip(intended, captured)]
+    hold_errors = [(b['release_ms'] - b['press_ms']) - (a['release_ms'] - a['press_ms'])
+                   for a, b in zip(intended, captured)]
+                   
+    writes = sender.get('writes')
+    if not writes:
+        raise ValueError('Sender trace has no HID write timestamps.')
+        
+    write_lateness = [entry['before_ms'] - entry['planned_ms'] for entry in writes]
+    write_duration = [entry['after_ms'] - entry['before_ms'] for entry in writes]
+    
+    return {
+        'trial_id': sender['trial_id'], 
+        'mode': sender.get('mode'), 
+        'seed': sender.get('seed'),
+        'matched_events': len(intended),
+        'relative_press_error_ms': summary(press_errors), 
+        'hold_error_ms': summary(hold_errors),
+        'sender_write_lateness_ms': summary(write_lateness),
+        'sender_write_duration_ms': summary(write_duration),
+        'intended_timing': timing_summary(intended), 
+        'captured_timing': timing_summary(captured),
+        'intended_score': scores[0], 
+        'captured_score': scores[1],
+        'score_delta': scores[1] - scores[0],
+        'note': 'Clock origins aligned to first press; cross-machine absolute latency is not measured.'
+    }
+
+
+def save_json(path, value):
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+        json.dump(value, file, indent=2, allow_nan=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Evaluate and compare hardware traces from a physical attack.')
+    parser.add_argument('--sender', type=Path, required=True, help='Sender trace JSON file from Raspberry Pi.')
+    parser.add_argument('--receiver', type=Path, required=True, help='Receiver trace JSON file from Windows Host.')
+    parser.add_argument('--output', type=Path, help='Where to save the detailed comparison report.')
+    args = parser.parse_args()
+
+    result = evaluate_traces(args.sender, args.receiver)
+    
+    if args.output:
+        save_json(args.output, result)
+        print(f'Online trace evaluation saved to {args.output}')
+    else:
+        print(json.dumps(result, indent=2, allow_nan=False))
+
+
+if __name__ == '__main__':
+    main()

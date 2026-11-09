@@ -2,6 +2,8 @@ import csv
 import glob
 import json
 import os
+import sys
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -13,22 +15,10 @@ from tensorflow.keras.layers import (
     Concatenate, Conv1D, Dense, Dropout, Embedding, Input, LayerNormalization,
 )
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, 'embedding_data_20k')
-
-EPOCHS = 40
-RANDOM_SEED = 42
-
-KEY_VOCAB_SIZE = 257
-KEY_EMBEDDING_DIM = 16
-EMBEDDING_DIM = 128
-COSINE_SCALE = 30.0
-COSINE_MARGIN = 0.1
-VALIDATION_SECTIONS_PER_USER = 2
-BATCH_SIZE = 256
-ENROLL_SIZES = (1, 3, 5, 8)
-EVAL_REPEATS = 20
+from model_setting import *
 
 
 @tf.keras.utils.register_keras_serializable(package='keystroke')
@@ -179,14 +169,14 @@ def evaluate_open_set(embeddings, users, enroll_size, repeats, rng):
 
 
 def load_datasets():
-    train_path = os.path.join(DATA_DIR, 'train.npz')
+    train_path = os.path.join(EMBEDDING_DATA_DIR, 'train.npz')
     if not os.path.isfile(train_path):
         raise FileNotFoundError(f"Training data not found: '{train_path}'.")
 
     train = dict(np.load(train_path))
-    eval_paths = sorted(glob.glob(os.path.join(DATA_DIR, 'eval_*.npz')))
+    eval_paths = sorted(glob.glob(os.path.join(EMBEDDING_DATA_DIR, 'eval_*.npz')))
     if not eval_paths:
-        raise FileNotFoundError(f"No eval_*.npz files found in '{DATA_DIR}'.")
+        raise FileNotFoundError(f"No eval_*.npz files found in '{EMBEDDING_DATA_DIR}'.")
 
     evaluation_sets = {
         os.path.splitext(os.path.basename(path))[0]: dict(np.load(path))
@@ -262,12 +252,12 @@ def evaluate_all(encoder, evaluation_sets, rng):
 
 
 def save_results(results):
-    results_path = os.path.join(DATA_DIR, 'open_set_results.csv')
+    results_path = os.path.join(EMBEDDING_DATA_DIR, 'open_set_results.csv')
     with open(results_path, 'w', newline='', encoding='utf-8') as results_file:
         writer = csv.DictWriter(results_file, fieldnames=list(results[0]))
         writer.writeheader()
         writer.writerows(results)
-    with open(os.path.join(DATA_DIR, 'open_set_results.json'), 'w', encoding='utf-8') as json_file:
+    with open(os.path.join(EMBEDDING_DATA_DIR, 'open_set_results.json'), 'w', encoding='utf-8') as json_file:
         json.dump(results, json_file, indent=2)
     print(f"Results saved to '{results_path}'.")
 
@@ -278,7 +268,7 @@ def main():
     train, evaluation_sets = load_datasets()
     encoder = train_encoder(train, rng)
 
-    encoder_path = os.path.join(DATA_DIR, 'typing_encoder.keras')
+    encoder_path = os.path.join(EMBEDDING_DATA_DIR, 'typing_encoder.keras')
     encoder.save(encoder_path)
     print(f"Encoder saved to '{encoder_path}'.")
 

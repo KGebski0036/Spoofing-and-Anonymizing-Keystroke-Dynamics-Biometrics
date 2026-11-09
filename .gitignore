@@ -7,3 +7,8 @@ verification_model/files/
 verification_model/embedding_data*/verification_model/files/
 verification_model/embedding_data*/
 verification_model/user_profile.npz
+verification_model/biometric_centroid*
+experiment_results/
+mass_results/
+spoofing_results/
+spoofing_attack/attack_config.json

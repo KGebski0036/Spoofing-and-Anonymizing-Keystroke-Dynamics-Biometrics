@@ -1,16 +1,16 @@
+import argparse
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from settings import *
+
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
-
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATASET_PATH = os.path.join(BASE_DIR, 'embedding_data_20k', 'eval.npz')
-MODEL_PATH = os.path.join(BASE_DIR, 'embedding_data_20k', 'typing_encoder.keras')
-OUTPUT_DIR = BASE_DIR
-ENROLLMENT_SIZE = 8
-TARGET_USER_ID = 0
-EMBEDDING_DIM = 128
 
 
 @tf.keras.utils.register_keras_serializable(package='keystroke')
@@ -28,7 +28,11 @@ class MaskedPooling(tf.keras.layers.Layer):
 
 
 def main():
-    with np.load(DATASET_PATH) as dataset:
+    parser = argparse.ArgumentParser(description='Generate an enrollment centroid.')
+    parser.add_argument('--user', type=int, default=0)
+    parser.add_argument('--output', help='Output path; defaults to biometric_centroid_USER.npy.')
+    args = parser.parse_args()
+    with np.load(EVALUATION_DATA_PATH) as dataset:
         timing = dataset['timing']
         keys = dataset['keys']
         users = dataset['user']
@@ -40,14 +44,14 @@ def main():
     if users.shape != (timing.shape[0],):
         raise ValueError(f"Expected user shape {(timing.shape[0],)}, got {users.shape}.")
 
-    user_rows = np.flatnonzero(users == TARGET_USER_ID)[:ENROLLMENT_SIZE]
+    user_rows = np.flatnonzero(users == args.user)[:ENROLLMENT_SIZE]
     if len(user_rows) != ENROLLMENT_SIZE:
         raise ValueError(
-            f"User {TARGET_USER_ID} has {len(user_rows)} sections; "
+            f"User {args.user} has {len(user_rows)} sections; "
             f"{ENROLLMENT_SIZE} are required."
         )
 
-    model = tf.keras.models.load_model(MODEL_PATH)
+    model = tf.keras.models.load_model(ENCODER_PATH)
     embeddings = model.predict(
         {
             'timing': timing[user_rows],
@@ -67,9 +71,9 @@ def main():
         raise ValueError("The mean embedding cannot be L2-normalized.")
     centroid = centroid / norm
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    output_path = os.path.join(
-        OUTPUT_DIR, f'biometric_centroid_{TARGET_USER_ID}.npy'
+    os.makedirs(ATTACK_RESULTS_DIR, exist_ok=True)
+    output_path = args.output or os.path.join(
+        ATTACK_RESULTS_DIR, f'biometric_centroid_{args.user}.npy'
     )
     np.save(output_path, centroid)
 

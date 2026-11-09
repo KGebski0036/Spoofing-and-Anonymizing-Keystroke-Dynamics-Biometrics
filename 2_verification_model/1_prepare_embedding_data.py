@@ -2,23 +2,21 @@ import csv
 import glob
 import os
 import random
+import sys
+from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, 'files')
-OUTPUT_DIR = os.path.join(BASE_DIR, 'embedding_data_20k')
+from model_setting import *
 
-TRAIN_USERS = 20_000
-EVAL_USERS = 80
-RANDOM_SEED = 42
+from keystroke_features import timing_features
 
-MAX_SECTION_LEN = 80
-MIN_SECTION_KEYSTROKES = 10
-MIN_SECTIONS = 10
+
 COLUMNS = ['TEST_SECTION_ID', 'KEYSTROKE_ID', 'PRESS_TIME', 'RELEASE_TIME', 'KEYCODE']
 
 
@@ -49,15 +47,7 @@ def read_sections(path):
         press = section['PRESS_TIME'].to_numpy(dtype=np.float64)
         release = section['RELEASE_TIME'].to_numpy(dtype=np.float64)
 
-        hold = np.clip(release - press, 0, 1000)
-        flight = np.zeros_like(press)
-        flight[1:] = press[1:] - release[:-1]
-        flight = np.clip(flight, -500, 2000)
-        press_press = np.zeros_like(press)
-        press_press[1:] = np.diff(press)
-        press_press = np.clip(press_press, 0, 2000)
-
-        timing = np.log1p(np.stack([hold, flight + 500, press_press], axis=1)).astype(np.float32)
+        timing = timing_features(press, release)
         keys = (np.clip(section['KEYCODE'].to_numpy(), 0, 254) + 1).astype(np.int16)
         sections.append((timing, keys))
     return sections
@@ -98,9 +88,9 @@ def apply_scaler(timing, keys, mean, std):
     return scaled.astype(np.float32)
 
 def main():
-    all_files = sorted(glob.glob(os.path.join(DATA_DIR, '*.txt')))
+    all_files = sorted(glob.glob(os.path.join(KEYSTROKE_DATA_DIR, '*.txt')))
     if not all_files:
-        raise FileNotFoundError(f"No .txt files found in '{DATA_DIR}'.")
+        raise FileNotFoundError(f"No .txt files found in '{KEYSTROKE_DATA_DIR}'.")
     rng = random.Random(RANDOM_SEED)
 
     print('1. Selecting random evaluation participants')
@@ -131,10 +121,10 @@ def main():
     train_timing = apply_scaler(train_timing, train_keys, mean, std)
     eval_timing = apply_scaler(eval_timing, eval_keys, mean, std)
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    np.savez(os.path.join(OUTPUT_DIR, 'train.npz'),
+    os.makedirs(EMBEDDING_DATA_DIR, exist_ok=True)
+    np.savez(os.path.join(EMBEDDING_DATA_DIR, 'train.npz'),
              timing=train_timing, keys=train_keys, user=train_user_id)
-    np.savez(os.path.join(OUTPUT_DIR, 'eval.npz'),
+    np.savez(os.path.join(EMBEDDING_DATA_DIR, 'eval.npz'),
              timing=eval_timing, keys=eval_keys, user=eval_user_id)
 
     joblib.dump(
@@ -144,10 +134,10 @@ def main():
             'train_user_ids': [user_id for user_id, _ in train_users],
             'eval_user_ids': [user_id for user_id, _ in eval_users],
         },
-        os.path.join(OUTPUT_DIR, 'meta.joblib'),
+                os.path.join(EMBEDDING_DATA_DIR, 'meta.joblib'),
     )
     print(f"Saved {len(train_user_id):,} training sections and {len(eval_user_id):,} evaluation sections "
-          f"to '{OUTPUT_DIR}'.")
+                    f"to '{EMBEDDING_DATA_DIR}'.")
 
 
 if __name__ == '__main__':
