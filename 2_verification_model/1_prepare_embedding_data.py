@@ -2,10 +2,13 @@ import csv
 import glob
 import os
 import random
+import sys
 
 import joblib
 import numpy as np
 import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from settings import *
 from shared_logic import timing_features
@@ -86,9 +89,11 @@ def main():
     evaluation_pool = all_files[:]
     rng.shuffle(evaluation_pool)
     eval_users = collect_users(evaluation_pool, EVAL_USERS, MIN_SECTIONS)
-    if len(eval_users) < 2:
-        raise ValueError('At least two evaluation participants are required.')
-    print(f'   Evaluation participants: {len(eval_users)}')
+    if len(eval_users) < 4:
+        raise ValueError('At least four evaluation participants are required for the validation/test split.')
+    split_at = len(eval_users) // 2
+    val_users, test_users = eval_users[:split_at], eval_users[split_at:]
+    print(f'   Validation participants: {len(val_users)}, hold-out test participants: {len(test_users)}')
 
     print('2. Selecting training participants (disjoint from evaluation)')
     eval_ids = {user_id for user_id, _ in eval_users}
@@ -101,32 +106,35 @@ def main():
 
     print('3. Building padded arrays and scaling from training data only')
     train_timing, train_keys, train_user_id = pack(train_users)
-    eval_timing, eval_keys, eval_user_id = pack(eval_users)
+    eval_timing_val, eval_keys_val, eval_user_val = pack(val_users)
+    eval_timing_test, eval_keys_test, eval_user_test = pack(test_users)
 
     valid_steps = train_timing[train_keys > 0]
     mean = valid_steps.mean(axis=0).astype(np.float32)
     std = (valid_steps.std(axis=0) + 1e-6).astype(np.float32)
 
     train_timing = apply_scaler(train_timing, train_keys, mean, std)
-    eval_timing = apply_scaler(eval_timing, eval_keys, mean, std)
+    eval_timing_val = apply_scaler(eval_timing_val, eval_keys_val, mean, std)
+    eval_timing_test = apply_scaler(eval_timing_test, eval_keys_test, mean, std)
 
     os.makedirs(EMBEDDING_DATA_DIR, exist_ok=True)
     np.savez(os.path.join(EMBEDDING_DATA_DIR, 'train.npz'),
              timing=train_timing, keys=train_keys, user=train_user_id)
-    np.savez(os.path.join(EMBEDDING_DATA_DIR, EVALUATION_DATA_PATH.name),
-             timing=eval_timing, keys=eval_keys, user=eval_user_id)
+    np.savez(VALIDATION_DATA_PATH, timing=eval_timing_val, keys=eval_keys_val, user=eval_user_val)
+    np.savez(EVALUATION_DATA_PATH, timing=eval_timing_test, keys=eval_keys_test, user=eval_user_test)
 
     joblib.dump(
         {
             'mean': mean,
             'std': std,
             'train_user_ids': [user_id for user_id, _ in train_users],
-            'eval_user_ids': [user_id for user_id, _ in eval_users],
+            'val_user_ids': [user_id for user_id, _ in val_users],
+            'test_user_ids': [user_id for user_id, _ in test_users],
         },
-                os.path.join(EMBEDDING_DATA_DIR, 'meta.joblib'),
+        os.path.join(EMBEDDING_DATA_DIR, 'meta.joblib'),
     )
-    print(f"Saved {len(train_user_id):,} training sections and {len(eval_user_id):,} evaluation sections "
-                    f"to '{EMBEDDING_DATA_DIR}'.")
+    print(f"Saved {len(train_user_id):,} training, {len(eval_user_val):,} validation and "
+          f"{len(eval_user_test):,} test sections to '{EMBEDDING_DATA_DIR}'.")
 
 
 if __name__ == '__main__':

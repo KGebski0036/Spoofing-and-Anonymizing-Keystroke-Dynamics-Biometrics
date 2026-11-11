@@ -1,4 +1,4 @@
-pandas
+pandas==2.2.3
 numpy
 scikit-learn
 tensorflow>=2.16,<2.21

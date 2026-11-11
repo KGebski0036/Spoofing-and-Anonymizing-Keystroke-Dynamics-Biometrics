@@ -2,13 +2,16 @@ __pycache__/
 *.py[cod]
 .venv/
 
-verification_model/venv/
-verification_model/files/
-verification_model/embedding_data*/verification_model/files/
-verification_model/embedding_data*/
-verification_model/user_profile.npz
-verification_model/biometric_centroid*
+2_verification_model/venv/
+2_verification_model/raw_data/
+2_verification_model/embedding_data*/verification_model/files/
+2_verification_model/embedding_data*/
+2_verification_model/user_profile.npz
+2_verification_model/biometric_centroid*
 experiment_results/
 mass_results/
 spoofing_results/
 spoofing_attack/attack_config.json
+sweep_master_results.csv
+sweep_override.json
+sweep_registry.json

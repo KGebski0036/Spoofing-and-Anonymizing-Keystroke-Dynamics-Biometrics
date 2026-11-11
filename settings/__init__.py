@@ -1,8 +1,10 @@
 from pathlib import Path
+import json
 
 __all__ = [
     'PROJECT_ROOT', 'VERIFICATION_DIR', 'KEYSTROKE_DATA_DIR', 'ATTACK_DIR', 'ATTACK_SETUP_DIR', 'ATTACK_HARDWARE_DIR',
     'ATTACK_PI_SITE_DIR', 'ATTACK_RESULTS_DIR', 'EMBEDDING_DATA_DIR', 'EVALUATION_DATA_PATH',
+    'VALIDATION_DATA_PATH', 'BOOTSTRAP_SAMPLES', 'CONFIDENCE_LEVEL',
     'META_PATH', 'ENCODER_PATH', 'CENTROID_PATH', 'ATTACK_CONFIG_PATH', 'RANDOM_SEED',
     'MAX_SECTION_LEN', 'MIN_SECTION_KEYSTROKES', 'MIN_SECTIONS', 'TRAIN_USERS', 'EVAL_USERS',
     'EPOCHS', 'KEY_VOCAB_SIZE', 'KEY_EMBEDDING_DIM', 'COSINE_SCALE', 'COSINE_MARGIN', 'BATCH_SIZE',
@@ -27,7 +29,9 @@ ATTACK_RESULTS_DIR = PROJECT_ROOT / 'spoofing_results'
 EMBEDDING_DATA_DIR = VERIFICATION_DIR / 'embedding_data'
 
 # Shared Data Files
-EVALUATION_DATA_PATH = EMBEDDING_DATA_DIR / 'eval.npz'
+# Validation users tune the model; the hold-out test users are used only for final reporting and the attack.
+VALIDATION_DATA_PATH = EMBEDDING_DATA_DIR / 'eval_val.npz'
+EVALUATION_DATA_PATH = EMBEDDING_DATA_DIR / 'eval_test.npz'
 META_PATH = EMBEDDING_DATA_DIR / 'meta.joblib'
 ENCODER_PATH = EMBEDDING_DATA_DIR / 'typing_encoder.keras'
 CENTROID_PATH = ATTACK_RESULTS_DIR / 'biometric_centroid_0.npy'
@@ -57,6 +61,8 @@ ENROLLMENT_SIZE = 8
 EMBEDDING_DIM = 128
 ENROLL_SIZES_TO_TEST = (1, 3, 5, 8)
 EVAL_REPEATS = 20
+BOOTSTRAP_SAMPLES = 200
+CONFIDENCE_LEVEL = 0.95
 
 
 # 3. Spoofing attack settings
@@ -88,3 +94,13 @@ EMPTY_REPORT = bytes(8)
 VERIFIER_SCRIPT = ATTACK_HARDWARE_DIR / 'start_verification_server.py'
 CENTROID_SCRIPT = ATTACK_SETUP_DIR / 'generate_centroid_for_user.py'
 PROFILE_SCRIPT = ATTACK_SETUP_DIR / 'generate_profile.py'
+
+
+# 4. Sweep override settings
+OVERRIDE_FILE = PROJECT_ROOT / 'sweep_override.json'
+if OVERRIDE_FILE.exists():
+    try:
+        with OVERRIDE_FILE.open('r', encoding='utf-8') as _f:
+            globals().update(json.load(_f))
+    except Exception:
+        pass
