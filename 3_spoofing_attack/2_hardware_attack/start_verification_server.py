@@ -63,7 +63,8 @@ def dataset_key(key):
 
 
 class EventCapture:
-    def __init__(self):
+    def __init__(self, max_section_len=MAX_SECTION_LEN):
+        self.max_section_len = max_section_len
         self.pressed = {}
         self.events = []
         self.accepted = 0
@@ -71,7 +72,7 @@ class EventCapture:
 
     def on_press(self, key):
         timestamp = time.perf_counter()
-        if self.accepted < MAX_SECTION_LEN:
+        if self.accepted < self.max_section_len:
             mapped_key = dataset_key(key)
             if mapped_key is None:
                 return
@@ -90,21 +91,20 @@ class EventCapture:
         if identity in self.pressed:
             press, mapped_key = self.pressed.pop(identity)
             self.events.append((press, timestamp, mapped_key))
-        if self.accepted == MAX_SECTION_LEN and not self.pressed:
+        if self.accepted == self.max_section_len and not self.pressed:
             self.complete.set()
             return False
 
 
-def prepare_input(events, mean, std):
-    ordered = sorted(events, key=lambda event: event[0])[:MAX_SECTION_LEN]
+def prepare_input(events, mean, std, max_section_len=MAX_SECTION_LEN):
+    ordered = sorted(events, key=lambda event: event[0])[:max_section_len]
     if len(ordered) < MIN_SECTION_KEYSTROKES:
         raise ValueError(f"Captured {len(ordered)} complete events; at least {MIN_SECTION_KEYSTROKES} are required.")
     press, release, keys = map(np.asarray, zip(*ordered))
-    # Subtracting the origin before conversion preserves timer precision.
     origin = press[0]
     log_timing = timing_features((press - origin) * 1000, (release - origin) * 1000)
-    timing = np.zeros((1, MAX_SECTION_LEN, 3), dtype=np.float32)
-    key_input = np.zeros((1, MAX_SECTION_LEN), dtype=np.int32)
+    timing = np.zeros((1, max_section_len, 3), dtype=np.float32)
+    key_input = np.zeros((1, max_section_len), dtype=np.int32)
     timing[0, :len(ordered)] = (log_timing - mean) / std
     key_input[0, :len(ordered)] = keys
     return timing, key_input
@@ -121,14 +121,20 @@ def receive_exact(conn, expected):
         raise ValueError(f"Expected {expected!r}, received {bytes(received)!r}.")
 
 
-def capture_events(conn, listener_factory):
+def capture_events(conn, listener_factory, max_section_len=MAX_SECTION_LEN, capture_timeout=30):
     receive_exact(conn, b'START_TEST')
-    capture = EventCapture()
+    capture = EventCapture(max_section_len=max_section_len)
     with listener_factory(on_press=capture.on_press, on_release=capture.on_release) as listener:
         listener.wait()
         conn.sendall(b'ACK')
-        receive_exact(conn, b'END_TEST')
-        capture.complete.wait(CAPTURE_DRAIN_SECONDS)
+        try:
+            receive_exact(conn, b'END_TEST')
+        except socket.timeout:
+            raise TimeoutError("Timeout no END_TEST signal received.")
+        if not capture.complete.wait(timeout=capture_timeout):
+            raise TimeoutError(
+                f"Timeout sprzętowy klawiatury: Zarejestrowano tylko {capture.accepted}/{max_section_len} uderzeń."
+            )
         listener.stop()
         listener.join()
     if capture.pressed:
@@ -142,14 +148,15 @@ def capture_events(conn, listener_factory):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description='Verify captured typing against the enrolled centroid.')
-    parser.add_argument('--trace', type=Path,
-                        help='Opt-in sensitive event trace; file must not already exist.')
+    parser.add_argument('--trace', type=Path, help='Opt-in sensitive event trace; file must not already exist.')
     parser.add_argument('--trial-id', help='Identifier matching the sender trial.')
     parser.add_argument('--user', type=int, default=0)
     parser.add_argument('--centroid', type=Path, default=CENTROID_PATH)
+    parser.add_argument('--config', type=Path, help='Path to model configuration JSON.')
+    parser.add_argument('--model', type=Path, default=ENCODER_PATH, help='Path to trained encoder Keras model.')
     parser.add_argument('--result', type=Path, help='Write a private per-trial result.')
     parser.add_argument('--expected-keys-stdin', action='store_true',
-                        help='Read expected first-80 dataset key IDs as JSON from standard input.')
+                        help='Read expected dataset key IDs as JSON from standard input.')
     args = parser.parse_args()
     if (args.trace or args.result) and not args.trial_id:
         parser.error('--trace and --result require --trial-id')
@@ -157,28 +164,49 @@ def parse_arguments():
         raise FileExistsError(f'Trace already exists: {args.trace}')
     if args.result and args.result.exists():
         raise FileExistsError(f'Result already exists: {args.result}')
-    expected_keys = None
-    if args.expected_keys_stdin:
-        expected_keys = json.load(sys.stdin)
-        if (not isinstance(expected_keys, list) or not MIN_SECTION_KEYSTROKES <= len(expected_keys) <= MAX_SECTION_LEN
-                or any(type(key) is not int or not 1 <= key <= 255 for key in expected_keys)):
-            parser.error('Expected keys must be a JSON list of 10 to 80 key IDs between 1 and 255.')
-    return args, expected_keys
+    return parser, args
 
+def load_model_metadata(model, config_path=None, model_path=ENCODER_PATH):
+    config = {}
+    
+    if config_path and Path(config_path).is_file():
+        with open(config_path, 'r', encoding='utf-8') as f:
+            config = json.load(f)
+    else:
+        candidate = Path(model_path).parent / Path(model_path).name.replace('encoder_', 'config_').replace('.keras', '.json')
+        if candidate.is_file():
+            with open(candidate, 'r', encoding='utf-8') as f:
+                config = json.load(f)
 
-def load_verifier(centroid_path):
+    embedding_dim = int(config.get('EMBEDDING_DIM') or config.get('embedding_dim') or model.output_shape[-1])
+    
+    timing_shape = getattr(model, 'input_shape', None)
+    if isinstance(timing_shape, dict) and 'timing' in timing_shape:
+        model_len = timing_shape['timing'][1]
+    elif isinstance(timing_shape, list) and len(timing_shape) > 0:
+        model_len = timing_shape[0][1]
+    else:
+        model_len = None
+
+    max_section_len = int(config.get('MAX_SECTION_LEN') or config.get('max_section_len') or model_len or MAX_SECTION_LEN)
+
+    return embedding_dim, max_section_len
+
+def load_verifier(centroid_path, config_path=None, model_path=ENCODER_PATH):
     meta = joblib.load(META_PATH)
     mean, std = meta['mean'], meta['std']
-    model = tf.keras.models.load_model(ENCODER_PATH)
+    model = tf.keras.models.load_model(model_path)
+    
+    embedding_dim, max_section_len = load_model_metadata(model, config_path, model_path)
+    
     centroid = np.load(centroid_path)
-    if (centroid.shape != (128,) or not np.isfinite(centroid).all()
+    if (centroid.shape != (embedding_dim,) or not np.isfinite(centroid).all()
             or not np.isclose(np.linalg.norm(centroid), 1, atol=1e-4)):
-        raise ValueError('Centroid must be a finite, normalized 128-dimensional vector.')
-    return model, mean, std, centroid
+        raise ValueError(f'Centroid must be a finite, normalized {embedding_dim}-dimensional vector (got shape {centroid.shape}).')
+        
+    return model, mean, std, centroid, embedding_dim, max_section_len
 
-
-def capture_typing_events():
-    # Importing pynput requires a working graphical session on Linux.
+def capture_typing_events(max_section_len=MAX_SECTION_LEN):
     from pynput import keyboard
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
@@ -190,11 +218,11 @@ def capture_typing_events():
         conn, _ = server.accept()
         with conn:
             conn.settimeout(SOCKET_TIMEOUT)
-            return capture_events(conn, keyboard.Listener)
+            return capture_events(conn, keyboard.Listener, max_section_len=max_section_len)
 
 
-def score_typing_events(events, expected_keys, mean, std, model, centroid):
-    timing, keys = prepare_input(events, mean, std)
+def score_typing_events(events, expected_keys, mean, std, model, centroid, max_section_len=MAX_SECTION_LEN):
+    timing, keys = prepare_input(events, mean, std, max_section_len=max_section_len)
     count = int(np.count_nonzero(keys[0]))
     if expected_keys is not None and keys[0, :count].tolist() != expected_keys:
         raise ValueError(f'Captured key sequence differs from the expected sequence ({count} events).')
@@ -236,11 +264,21 @@ def write_trial_outputs(args, events, similarity, count):
 
 
 def main():
-    args, expected_keys = parse_arguments()
-    model, mean, std, centroid = load_verifier(args.centroid)
-    events = capture_typing_events()
+    parser, args = parse_arguments()
+    model, mean, std, centroid, embedding_dim, max_section_len = load_verifier(
+        args.centroid, config_path=args.config, model_path=args.model
+    )
+    
+    expected_keys = None
+    if args.expected_keys_stdin:
+        expected_keys = json.load(sys.stdin)
+        if (not isinstance(expected_keys, list) or not MIN_SECTION_KEYSTROKES <= len(expected_keys) <= max_section_len
+                or any(type(key) is not int or not 1 <= key <= 255 for key in expected_keys)):
+            parser.error(f'Expected keys must be a JSON list of {MIN_SECTION_KEYSTROKES} to {max_section_len} key IDs.')
+
+    events = capture_typing_events(max_section_len=max_section_len)
     similarity, count = score_typing_events(
-        events, expected_keys, mean, std, model, centroid
+        events, expected_keys, mean, std, model, centroid, max_section_len=max_section_len
     )
     write_trial_outputs(args, events, similarity, count)
     print("SIMILARITY_SCORE:", similarity)

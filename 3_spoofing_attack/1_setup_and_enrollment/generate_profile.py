@@ -16,8 +16,6 @@ def load_data():
     
     mean, std = np.asarray(meta['mean']), np.asarray(meta['std'])
     
-    if timing.ndim != 3 or timing.shape[1:] != (80, 3) or keys.shape != timing.shape[:2]:
-        raise ValueError('Dataset dimensions do not match the encoder input.')
     if users.shape != (len(timing),) or mean.shape != (3,) or std.shape != (3,):
         raise ValueError('User labels or scaler dimensions do not match.')
     if not np.isfinite(timing).all() or not np.isfinite(mean).all() or not np.isfinite(std).all() or np.any(std <= 0):
@@ -69,7 +67,6 @@ def build_profile(user):
     log_flight = np.log1p(np.asarray(flights) + 500)
     
     return {
-        'version': 1, 
         'user_id': int(user), 
         'enrollment_rows': enrolled.tolist(),
         'mu_hold': float(np.mean(log_hold)), 

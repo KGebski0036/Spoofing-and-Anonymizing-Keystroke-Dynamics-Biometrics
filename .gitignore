@@ -4,7 +4,6 @@ __pycache__/
 
 2_verification_model/venv/
 2_verification_model/raw_data/
-2_verification_model/embedding_data*/verification_model/files/
 2_verification_model/embedding_data*/
 2_verification_model/user_profile.npz
 2_verification_model/biometric_centroid*

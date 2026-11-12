@@ -7,7 +7,8 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from settings import *
 from shared_logic import experiment_schedule as schedule
@@ -73,6 +74,7 @@ def main():
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--trial-id', required=True)
     parser.add_argument('--host', required=True)
+    parser.add_argument('--max-len', type=int, required=True, help='Limit długości wstrzykiwanej sekwencji.')
     parser.add_argument('--trace', type=Path, help='Opt-in sensitive trace; must not already exist.')
     args = parser.parse_args()
     
@@ -81,6 +83,7 @@ def main():
         
     source = json.loads(args.profile.read_text(encoding='utf-8'))
     events = schedule.generate(args.text, source, args.seed, 'empirical')
+    events = events[:args.max_len]
     payload = {'trial_id': args.trial_id, 'mode': 'empirical', 'seed': args.seed,
                'events': events}
 

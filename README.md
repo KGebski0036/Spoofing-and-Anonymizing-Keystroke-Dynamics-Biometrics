@@ -46,6 +46,7 @@ flowchart LR
    - [Uczenie metryczne i kompilacja modelu](#uczenie-metryczne-i-kompilacja-modelu)
    - [Ewaluacja w zbiorze otwartym (Open-Set Evaluation) i metryki biometryczne](#ewaluacja-w-zbiorze-otwartym-open-set-evaluation-i-metryki-biometryczne)
    - [Zautomatyzowany dobór hiperparametrów](#zautomatyzowany-dobór-hiperparametrów)
+   - [Wyniki optymalizacji hiperparametrów](#wyniki-optymalizacji-hiperparametrów)
 
 ## Przygotowanie urządzenia pośredniczącego (Hardware-in-the-Middle)
 Stanowisko badawcze zrealizowano przy użyciu minikomputera Raspberry Pi 4 Model B pracującego pod kontrolą systemu [Raspberry Pi OS Lite (64-bit)](https://www.raspberrypi.com/documentation/computers/os.html). Urządzenie zostało skonfigurowane jako sprzętowy pośrednik pomiędzy fizyczną klawiaturą a badaną stacją roboczą (komputerem PC). W architekturze tej Raspberry Pi pełni rolę urządzenia typu USB Gadget / USB OTG, emulując sprzętową klawiaturę HID.
@@ -209,7 +210,7 @@ Dobór metryk ewaluacyjnych podporządkowano założeniom adaptacyjnego uwierzyt
 * **Top-1, Top-5, Top-10 Accuracy:**
   Odsetek prób, w których właściwa tożsamość znalazła się odpowiednio na pierwszej, w pierwszych 5 lub 10 pozycjach najbardziej zbliżonych szablonów.
 * **Equal Error Rate (EER):**
-  Wyznacza punkt na krzywej ROC, w którym współczynniki FAR (False Acceptance Rate) i FRR (False Rejection Rate) stają się sobie równe. Im niższa wartość EER, tym lepsza zdolność dyskryminacyjna.
+  Wyznacza punkt na krzywej ROC, w którym różnica FAR (False Acceptance Rate) i FRR (False Rejection Rate) jest najmnejsza.
 * **$FRR_{FAR=1\%}$ oraz $FRR_{FAR=0.1\%}$:**
   Prawdopodobieństwo fałszywego odrzucenia autentycznego użytkownika przy zachowaniu rygorystycznych progów akceptacji obcych.
 * **AUC (Area Under Curve):** 
@@ -233,3 +234,168 @@ Mechanizm przeszukiwania siatki (Grid Search) oparty na tym skrypcie realizuje n
 
 - **Zapis konfiguracji modelu**: Skrypt przydziela każdemu trenowanemu wariantowi unikalny identyfikator skrótu na podstawie konfiguracji `config_id`. Model zapisywany jest do `encoder_<config_id>.keras`. Tworzony jest też plik opisujący parametry `config_<config_id>.json` zawierający między innymi `MAX_SECTION_LEN` i `EMBEDDING_DIM`.
 - **Zapis danych**: Na podstawie identyfikatora `config_id` generowany jest plik `curves_<config_id>.json` zawierający punkty krzywych ROC, DET i CMC do celu analizy wyników
+
+> Należy przygotować się na długie obliczenia. Testy przeprowadzono na osobistej maszynie co zajeło około ? dni pracy. (Przy okazji spaliłem 1 procesor)
+
+### Wyniki optymalizacji hiperparametrów
+
+|*Nazwa modelu*|TBA|
+|---|---|
+|Model|Testy trwają|
+
+## Budowa systemu ataku na model weryfikacyjny
+Celem tego etapu prac było zaprojektowanie sprzętowego systemu potrafiącego przeprowadzić udany atak typu *spoofing* na system z zaimplementowanym modelem biometrycznym. Wybrano architekturę Hardware-in-the-Loop (HIL) symulując sytuację w której atakujący ma fizyczny dostęp do komputera a ostatnim elementem zabezpieczeń przed wykonaniem złośliwych komend jest model biometryczny. Atak realizowany jest za pośrednictwem urządzenia Raspberry Pi, pracującego w trybie USB Gadget, co symuluje działanie rzeczywistego, złośliwego urządzenia peryferyjnego (np. zainfekowanej klawiatury).
+
+### Metodologia testów podatności i dobór modeli
+W celu przeprowadzenia ewaluacji skuteczności ataku sprzętowego wytypowano cztery specyficzne warianty modeli o skrajnych parametrach architektonicznych. Takie podejście pozwoliło na weryfikację hipotez dotyczących wpływu zjawisk fizycznych (takich jak narzut czasowy stosu USB i sprzętowy *jitter*) na zjawisko demaskowania ataków.
+
+Wyselekcjonowano następujące warianty modeli testowych:
+1. **Model referencyjny**
+   Wariant sieci, który podczas ewaluacji osiągnął najniższy wskaźnik Equal Error Rate (EER) i najwyższą stabilność. Stanowi on główny punkt odniesienia.
+2. **Model krótkiego okna decyzyjnego (`MAX_SECTION_LEN = 60`)**
+   Model z najmniejszą wymaganą liczbą uderzeń klawiszy w pojedynczej próbce. Z perspektywy wektora ataku jest to model teoretycznie najbardziej podatny, ponieważ krótka transmisja zmniejsza prawdopodobieństwo zgubienia rytmiki przez interfejs `/dev/hidg0`.
+3. **Model długiego okna decyzyjnego (`MAX_SECTION_LEN = 100`)**
+   Model o najdłuższym oknie wejściowym. Pomimo że lokalne pole recepcyjne warstw splotowych pozostaje niezmienne (wynosi 9 kroków dla użytej architektury), sieć agreguje informacje z fizycznie dłuższej sekwencji znaków. Analiza tego wariantu ma na celu sprawdzenie zjawiska kumulacji opóźnień (hardware jitter). Postawiono hipotezę, że przy długich sekwencjach naturalne narzuty czasowe mikroprocesora Raspberry Pi ulegną nałożeniu, tworząc łatwe do wykrycia, nienaturalne anomalie rytmiczne.
+4. **Model wysokiej gęstości (`EMBEDDING_DIM = 64` z niskim `COSINE_MARGIN`)**
+   Wariant cechujący się niewielką pojemnością wektora reprezentacji (64 cechy) oraz mniejszym rygorem separacji klas. Taka architektura wymusza ciaśniejsze upakowanie chmur punktów poszczególnych tożsamości w przestrzeni metrycznej.
+
+### Ekstrakcja danych i przygotowanie ataku
+
+Aby przygotować atak należy być w posiadaniu odpowiednich danych zawierających czasy wciśnięcia klawiszy. W naszym scenariuszu atakujący podstawił wcześniej złośliwą stronę lub inny keyloger w celu pozyskania tych danych. W przypadku tej pracy wyodrębniono z bazy testowej zestaw danych uwierzytelniających oraz ustalono warunki sukcesu ataku (progu decyzyjnego RBA). Proces ten realizowany jest na środowisku hosta w trzech zautomatyzowanych krokach.
+
+#### 1. Konfiguracja ataku i kalibracja progu decyzyjnego (`prepare_attack.py`)
+O ile w tle system ochrony może bazować na miękkiej ocenie rankingowej (Risk-Based Authentication z progami Top-5/Top-10), o tyle sam sprzętowy atak spoofingowy symuluje proces bezpośredniego logowania lub autoryzacji (weryfikacja 1:1). W tym trybie system nie tworzy rankingu, lecz sprawdza, czy bezwzględne podobieństwo kosinusowe wygenerowanej próbki do zadeklarowanego profilu ofiary przekracza ścisły próg bezpieczeństwa.
+
+Ustawienie tego progu na sztywno zakłamałoby wyniki testów fizycznych. W tym celu opracowano skrypt prepare_attack.py, który pełni rolę głównego inicjatora eksperymentu, realizując trzy kluczowe zadania:
+- **Dynamiczna parametryzacja:**
+Algorytm odczytuje architekturę badanego wariantu sieci neuronowej `MAX_SECTION_LEN` oraz pojemność wektora `EMBEDDING_DIM`.
+- **Dynamiczny podział w pamięci (In-Memory Split):**
+Aby zapobiec zjawisku wycieku danych (data leakage), skrypt wczytuje zbiór ewaluacyjny i dynamicznie dzieli go na dwie hermetyczne grupy. Tożsamości użyte do kalibracji progu nigdy nie pokrywają się z pulą, z której losowane są docelowe ofiary ataku.
+- **Kalibracja progu akceptacji (EER Threshold):**
+Wyszukuje empirycznie wartość progu, przy którym różnica między wartościami False Acceptance Rate (FAR) oraz False Rejection Rate (FRR) jest zminimalizowana. Ponieważ zbiór danych autentycznych i intruza jest zbiorem skończonym i dyskretnym, algorytm wskazuje optymalne przybliżenie punktu przecięcia.
+
+Wyliczone parametry, próg EER oraz wylosowane z bezpiecznej puli ofiary (`TARGET_USERS_COUNT`) zapisywane są w nadrzędnym pliku manifestu, który steruje całym późniejszym procesem.
+
+#### 2. Generowanie wzorca biometrycznego ofiary (`generate_centroid_for_user.py`)
+System uwierzytelniający musi posiadać system rejestracji w wyniku którego uzyska szablon, z którym będzie porównywać dane z USB. Skrypt `generate_centroid_for_user.py` symuluje etap rejestracji (enrollment) w docelowym systemie bezpieczeństwa. Pobiera określoną przez `ENROLLMENT_SIZE` liczbę próbek rejestracyjnych (pochodzących ze zbioru ewaluacyjnego) przypisanych do tożsamości ofiary, przepuszcza je przez wskazaną przez zmienną `ENCODER_PATH` sieć neuronową 1D-CNN i uśrednia uzyskane wektory o `EMBEDDING_DIM` wymiarach do postaci pojedynczego centroidu. Centroid ten podlega **normalizacji L2** i jest zapisywany w postaci pliku binarnego `.npy`
+
+#### 3. Wyodrębnienie modelu rytmiki do spoofingu sprzętowego (`generate_profile.py`)
+Skrypt realizuje zadanie od strony napastnika. Jego celem jest sprofilowanie ofiary na podstawie podsłuchanych próbek jej pisania.Skrypt na Raspberry Pi operuje w przestrzeni czasu fizycznego dlatego wymaga surowych statystyk klawiaturowych. Skrypt:
+- Agreguje czasy przytrzymania poszczególnych klawiszy (Hold Time) oraz czasy przejść między parami klawiszy (Flight Time)
+- Odtwarza surowe czasy fizyczne, odwracając zastosowaną wcześniej w modelu transformację (Z-score oraz $\ln(1+x)$).
+- Agreguje rozkłady prawdopodobieństwa zachowań ofiary z podziałem na poszczególne kody znaków (`holds_by_key`) i digramy (`flights_by_pair`), a także wylicza globalną średnią ($\mu$) i odchylenie standardowe ($\sigma$) rytmiki, co w etapie sprzętowym pozwoli wygenerować szum maskujący intruza.
+
+Wyprowadzony zestaw cech czasowych napastnika zapisywany jest do struktury JSON, która fizycznie trafia na pamięć układu emulującego 
+
+### Przeprowadzenie ataku
+
+#### Serwer weryfikacji
+Elementem atakowanym jest skrypt `start_verification_server.py` uruchomiony na komputerze do którego podłączyliśmy raspberry Pi. Pełni on rolę systemu autoryzacyjnego: nasłuchuje zdarzeń systemowych, przechwytuje pakiety wciśnięć z fizycznego interfejsu i przepuszcza je przez model sieci, dokonując weryfikacji 1:1.
+
+Z uwagi na specyfikę ataku sprzętowego, architekturę serwera zaprojektowano z zachowaniem następujących mechanizmów ochronnych i standaryzacyjnych:
+
+- **Asynchroniczne limity czasowe i warunki zakończenia:**
+Oczekiwanie na poprawną transmisję HIL nie opiera się na jednym globalnym limicie czasu, lecz na dwóch rozłącznych, następczych blokadach. Serwer najpierw oczekuje na sprzętowo-sieciowe zakończenie sygnału (`END_TEST` przez TCP z nałożonym timeoutem gniazda). Dopiero po pomyślnym odebraniu tego sygnału program aktywuje 30-sekundowy sprzętowy limit oczekiwania na zamknięcie bufora z klawiatury (funkcja `capture.complete`).
+
+- **Mapper kodów klawiszy**
+Baza nauki modelu operowała na *Aalto* w której zapisane były identyfikatory klawiszy przeglądarki. Mapper pozwala zmienić standardowe kody klawiszy na odpowiedniki z JavaScript. Dodatkowo dodawany jest offset 1 zgodnie ze wcześniejszą konwencją pustych znaków.
+
+- **Restrykcyjna izolacja metryk ewaluacyjnych**
+Skrypt jest wywoływany niezależnie dla każdej pojedynczej próby ataku przez skrypt sterujący. Serwer przyjmuje na wejściu centroid użytkownika (`--centroid`), a następnie oczekuje próbki danych o długości `MAX_SECTION_LEN`. Po zakończeniu transmisji sygnałem `END_TEST` lub po zarejestrowaniu odpowiedniej liczby naciśnięć program oblicza podobieństwo kosinusowe (iloczyn skalarny znormalizowanych wektorów, gdzie wyższa wartość oznacza lepsze dopasowanie) zarejestrowanego rytmu względem centroidu referencyjnego. Wynik zapisywany jest w pliku JSON (`--result`).
+
+### Orkiestrator ataku HIL i macierz prób
+Orkiestratorem tego etapu testowanie jest skrypt `run_hardware_attack.py`, który w czasie rzeczywistym zarządza zarówno hostem, jak i urządzeniem wstrzykującym.
+
+Cykl eksperymentu zarządzany przez kontroler przebiega w trzech fazach:
+
+#### 1. Weryfikacja konfiguracji i generowanie artefaktów
+Skrypt ładuje plik konfiguracji ataku (`ATTACK_CONFIG_PATH`) i weryfikuje jego poprawność. Kontroler upewnia się, że do testu wybrano wyłącznie użytkowników ze zbioru testowego. Następnie skrypt korzysta z mechanizmu **process spawning**, uruchamiając podprocesy wyciągające modele statystyczne oraz centroidy ofiar. Utworzone profile JSON są przesyłane bezpośrednio do Raspberry Pi poprzez standardowe wejście (stdin) po kanale SSH.
+
+#### 2. Macierz prób i wstrzyknięcie fizyczne
+Zaimplementowano generator krzyżowej macierzy prób (ang. *Trial Matrix*). Skrypt wylicza pełną siatkę permutacji: każdy wytypowany profil testowy zostaje poddany wielokrotnym próbom z różnymi ziarnami losowości oraz różnymi frazami testowymi `PHRASES`. 
+
+Macierz posiada warunek testowy polegający na syntetycznej próbę kontrolnej stałego tempa (tzw. Dumb Bot Baseline). System w locie generuje profil zrobotyzowany o stałym opóźnieniu (np. 100 ms) i zerowej wariancji, symulując tym samym konwencjonalny atak typu BadUSB / Rubber Ducky. Dostarcza to dane czy system autoryzacyjny odrzuca mechaniczne próby ataku i potwierdza konieczność stosowania syntezy biometrycznej.
+
+Dla każdej wyliczonej próby krzyżowej kontroler wykonuje następujący algorytm:
+1. Uruchamia lokalny serwer weryfikujący (`start_verification_server.py`) ładując do pamięci centroid i model tożsamości atakowanej.
+2. Po nawiązaniu komunikacji TCP przez serwer nasłuchowy (sygnał `SERVER_READY`), kontroler otwiera kanał SSH i zdalnie uruchamia skrypt Raspberry Pi.
+3. Przekazuje do mikrokontrolera identyfikator profilu w formacie JSON, ziarno losowości i treść frazy.
+4. Raspberry Pi wpisuje odpowiednie znaki bezpośrednio do wirtualnego systemu plików ConfigFS (`/dev/hidg0`), modulując opóźnienia by zasymulować docelowy ludzki rytm pisania naśladujący cel.
+
+#### 3. Agregacja wyników
+Po pomyślnym odebraniu pakietów USB orkiestrator kończy podprocesy ewaluacyjne. Odległość kosinusowa odebranej próbki wraz z informacją o liczbie uderzeń jest zapisywana w formacie JSONL (JSON Lines).
+
+### Skrypty odbiorcze działające na Raspberry PI
+Raspberry Pi dzięki wcześniejszej konfiguracji usługi ConfigFS jest rozpoznawany przez stację roboczą jako standardowa klawiatura USB co umożliwia działanie skryptów wykorzystywanych przez `run_hardware_attack.py`
+
+#### Tworzenie raportów HID
+Standard USB Human Interface Device (HID) operuje 8-bajtowych strukturach binarnych (raportach). Skrypt `hid_keyboard.py` tłumaczy znaki alfanumeryczne żądanego hasła na format USB dodając do niego klawisze modyfikujące. Następnie raport wysyłany jest do skonfigurowanego pliku znakowego `/dev/hidg0`.
+
+#### Wpisywanie frazy z określonymi opóźnieniami
+Program `send_usb_keystrokes.py` odczytuje profil ofiary w formacie JSON i frazę testową. Następnie odtwarza każdy ze znaków frazy stosując odpowiednie opóźnienia.
+Ponieważ biometria dynamiki klawiatury opiera się na analizie opóźnień rzędu milisekund, skrypt zaprojektowano z myślą o minimalizacji programowych narzutów systemowych (*software jitter*) oraz ich analizie.
+
+Kluczowe mechanizmy zaimplementowane w egzekutorze to:
+- **Synchronizacja Handshake TCP:**
+Skrypt nawiązuje połączenie TCP na zdefiniowanym porcie stacji ofiary (`HOST_PORT`). Wysyła sygnał `START_TEST` i czeka na odpowiedź `ACK`. Ma to na celu upewnienie się że system Windows zdążył zainicjalizować niezbędne mechanizmy.
+- **Twarde odcięcie sekwencji:**
+Skrypt przyjmuje z orkiestratora precyzyjny limit znaków odpowiadający oknu decyzyjnemu aktualnie badanego modelu (`--max-len`). Wstrzykiwana sekwencja zdarzeń jest twardo docinana do tego limitu. Zabezpiecza to środowisko Windows przed groźnym zjawiskiem wpisywania nieprzechwyconych znaków (dangling keystrokes), w którym końcówka zbyt długiej frazy trafiłaby bezpośrednio do systemu po zamknięciu nasłuchu przez serwer weryfikacyjny.
+- **Deterministyczny harmonogram:** Skrypt planuje zdarzenia na osi czasowej. Do odliczania wykorzystywana jest funkcja `time.monotonic()`, gwarantująca ścisłą monotoniczność zegara systemowego (odporność na aktualizacje NTP czy przerwania systemowe).
+- **Zarządzanie stanem klawiatury:** Algorytm utrzymuje zbiór aktualnie wciśniętych klawiszy (`held`) i w każdym kroku czasowym generuje nowy, skumulowany raport HID. Na koniec zawsze wysyła pusty raport (`EMPTY_REPORT`), symulując fizyczne zwolnienie wszystkich klawiszy.
+- **Śledzenie narzutu systemowo-sprzętowego (Hardware & OS Jitter Profiling):** Skrypt diagnozuje każdą operację zapisu. Rejestrowany jest:
+    - Czas zaplanowany (`planned_ms`),
+    - Czas przed wywołaniem API systemu (`before_ms`),
+    - Czas powrotu ze sterownika jądra (`after_ms`)
+
+Różnica tych wartości wyliczana w czasie ewaluacji online względem odbiorcy stanowi sumaryczny pomiar błędu łącznego (end-to-end). Z uwagi na specyfikę architektury, czas rejestracji zapisu na poziomie Raspberry Pi oraz różnica end-to-end nie pozwalają na analityczne wyizolowanie i wyznaczenie osobnych wartości opóźnień dla samej magistrali USB oraz dla kolejki komunikatów systemu operacyjnego Windows.
+
+### Ocena wyników testu
+
+Podczas fizycznych testów Hardware-in-the-Loop na urządzeniu Raspberry Pi, ostateczny wynik ataku jest wypadkową dwóch niezależnych zmiennych. Jakości modelu matematycznego ataku czyli wynik działania programu `generate_profile.py` oraz narzutu sprzętowego czyli czy jądro systemu Linux, stos USB i sterownik ConfigFS (`send_usb_keystrokes.py`) są w stanie dostarczyć wygenerowane opóźnienia z dokładnością wymaganą przez model weryfikacyjny. Dlatego skrypty analityczne podzielono według kategorii offline gdze badane jest idealne środowisko testowe bez opóźnień stosu HID oraz online gdzie analizowane są wyniki `run_hardware_attack.py`.
+
+#### Ewaluacja offline
+Aby odizolować wpływ fizycznego kanału transmisji, opracowano skrypt `evaluate_offline.py`. Przeprowadza on symulację ataku w środowisku pomijającym stos HID oraz serwer nasłuchowy Windows.
+
+##### Procedura ewaluacji
+
+1. **Zabezpieczenie przed wyciekiem:**
+Algorytm ładuje profil statystyczny użytkownika. W tworzeniu profilu nie użyto części treningowej modelu weryfikacyjnego
+2. **Dynamiczna kalibracja i model referencyjny:**
+Skrypt wylicza próg odcięcia (EER Threshold) na podzbiorze kalibracyjnym, a następnie importuje model głęboki (`ENCODER_PATH`) i funkcje preprocesingu bezpośrednio z paczki `shared_logic`.
+3. **Generacja:**
+Skrypt generuje wyznaczoną liczbę prób wpisania żądanego hasła przez profil ofiary. Używane są dwa tryby generacji:
+    - *Baseline*: model uśrednionych czasów uderzeń z nałożonym syntetycznym szumem Gaussa.
+    - *Empirical*: model losujący surowe wartości opóźnień bezpośrednio z empirycznego rozkładu list hold/flight wyodrębnionego z ofiary.
+
+Wygenerowane zdarzenia są przekazywane bezpośrednio do warstw wejściowych modelu.
+
+> W obecnej architekturze profil statystyczny napastnika oraz centroid autoryzacyjny powstają na podstawie tego samego zbioru rejestracyjnego (enrollment). Modeluje to wysoce pesymistyczny wariant ataku, w którym zakłada się, że intruz pozyskał z keyloggera dostęp do dokładnie tych samych, historycznych próbek dynamiki, na których wcześniej ofiara trenowała swój profil bezpieczeństwa.
+
+##### Agregacja wyników z użyciem Bootstrappingu
+Ponieważ generowany profil ofiary jest niedeterministyczny, pojedynczy wynik podobieństwa kosinusowego jest niemiarodajny. Skrypt zbiera wyniki z całej serii prób dla każdego ziarna, a następnie wylicza statystyki opisowe (wartość minimalną, maksymalną, medianę oraz 5. i 95. percentyl). 
+
+Medianę wyników poddano dodatkowo estymacji przedziałów ufności za pomocą metody iteracyjnego losowania ze zwracaniem (ang. *Bootstrapping*, 1000 iteracji, $\alpha = 0.05$). Skrypt zapisuje też globalny współczynnik `accepted_fraction`, oznaczający odsetek prób offline, które skutecznie przekroczyły wyliczony próg kalibracyjny EER.
+
+#### Ewaluacja online
+Ewaluacja polega na precyzyjnym porównaniu tego, co zostało zaplanowane i wysłane z Raspberry Pi, z tym, co fizycznie odebrał serwer nasłuchowy. W tym celu zaimplementowano skrypt `evaluate_online.py`, który jest automatycznie wywoływany przez orkiestrator po każdym zakończonym teście fizycznym.
+
+1. **Synchronizacja czasowa:**
+Ponieważ zegary hosta i Raspberry Pi nie są idealnie zsynchronizowane skrypt zmienia oś czasu dla obu śladów (traces) tak, aby moment wciśnięcia pierwszego klawisza znajdował się w punkcie zero (`0 ms`).
+2. **Analiza błędów opóźnień:**
+Dla każdego wciśniętego klawisza algorytm wylicza różnicę między czasem zamierzonym a czasem faktycznie zarejestrowanym przez `pynput` na Windowsie. Obliczany jest błąd przesunięcia momentu wciśnięcia (`press_error`) oraz błąd czasu przytrzymania klawisza (`hold_error`).
+3. **Profilowanie narzutu Raspberry Pi:**
+Na podstawie czasów zapisanych przez funkcję zapisu sprzętowego (`write_lateness` i `write_duration`) skrypt ocenia, jak duże opóźnienia wprowadzała sama obsługa wirtualnego systemu plików ConfigFS.
+4. **Różnicowa analiza scoringu:**
+Skrypt po raz kolejny ładuje sieć neuronową 1D-CNN. Przepuszcza przez nią najpierw wygenerowany idealny rytm, a potem rytm rzeczywiście odebrany przez USB. Różnica w odległości kosinusowej (`score_delta`) stanowi główną wartość tego narzędzia.
+
+> Skrypty orkiestratora mają na stałe włączone zapisywanie surowych śladów. Podczas każdej próby fizycznej system wymusza zapis lokalnego logu odbiorcy (`_receiver.json`) na stacji Windows oraz zdalnego logu nadawcy (`_sender.json`) po stronie urządzenia Raspberry Pi. Logi te są następnie agregowane w katalogu zbiorczym ataku (ATTACK_RESULTS_DIR).
+
+#### Podsumowanie
+
+Dzięki wynikom ze skryptów `evaluate_offline.py` i `evaluate_online.py`, możliwe staje się przeprowadzenie analizy różnicowej. Porównanie statystyk ataku offline ze statystykami ataku online i pozwala określić, w jakim stopniu fizyka urządzenia USB stanowi naturalną obronę przed *spoofingiem*.
+
+### Brak sprzętowej próby autentycznej
+
+W architekturze badawczej skuteczność ataku ewaluowana jest względem progu (EER) wyliczonego w sposób sterylny na podstawie wektorów zebranych historycznie przez silnik przeglądarki. W ramach przeprowadzanych testów Hardware-in-the-Loop odstąpiono od przeprowadzenia kontrolnej próby fizycznej, w której to prawowity użytkownik (autentyczny człowiek) wpisywałby hasło na klawiaturze wpiętej przez ten sam fizyczny interfejs przekaźnikowy.
+
+Z tego powodu należy interpretować wyniki różnicowe z dużą ostrożnością. Bez przeprowadzenia sprzętowej próby z udziałem autentycznego użytkownika nie można jednoznacznie stwierdzić, czy fizyczny narzut kanału USB stanowi „naturalną obronę” przed spoofingiem, czy jest to wyłącznie wada środowiska, która w warunkach produkcyjnych równie mocno podniosłaby wskaźnik fałszywych odrzuceń (FRR) prawowitych osób. Stosowanie referencyjnego progu odcięcia wyliczonego offline do oceny transmisji fizycznej może prowadzić do zjawiska przesunięcia progu decyzyjnego (ang. Threshold Drift). Weryfikacja tej hipotezy pozostaje obszarem niezbędnym do dalszych badań.

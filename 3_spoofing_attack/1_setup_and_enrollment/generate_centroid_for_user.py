@@ -23,8 +23,6 @@ def load_dataset():
         keys = dataset['keys']
         users = dataset['user']
 
-    if timing.ndim != 3 or timing.shape[1:] != (80, 3):
-        raise ValueError(f"Expected timing shape [N, 80, 3], got {timing.shape}.")
     if keys.shape != timing.shape[:2]:
         raise ValueError(f"Expected keys shape {timing.shape[:2]}, got {keys.shape}.")
     if users.shape != (timing.shape[0],):
@@ -52,9 +50,10 @@ def compute_embeddings(timing_sections, key_sections):
         },
         verbose=0,
     )
-    if embeddings.shape != (ENROLLMENT_SIZE, EMBEDDING_DIM):
+    expected_dim = int(model.output_shape[-1])
+    if embeddings.shape != (ENROLLMENT_SIZE, expected_dim):
         raise ValueError(
-            f"Expected embedding shape {(ENROLLMENT_SIZE, EMBEDDING_DIM)}, "
+            f"Expected embedding shape {(ENROLLMENT_SIZE, expected_dim)}, "
             f"got {embeddings.shape}."
         )
     return embeddings

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
 
@@ -16,6 +17,7 @@ CURRENT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CURRENT_DIR.parent
 
 from shared_logic import experiment_schedule as schedule
+
 
 def load_data():
     meta = joblib.load(META_PATH)
@@ -46,18 +48,22 @@ def summary(values):
     rng = np.random.default_rng(42)
     bootstrap_medians = np.median(rng.choice(values, size=(1000, len(values)), replace=True), axis=1)
     return {
-        'count': len(values), 'min': float(np.min(values)),
-        'p05': float(np.percentile(values, 5)), 'median': float(np.median(values)),
-        'p95': float(np.percentile(values, 95)), 'max': float(np.max(values)),
-        'median_bootstrap_95': np.percentile(bootstrap_medians, [2.5, 97.5]).tolist()
+        'count': len(values),
+        'min': float(np.min(values)),
+        'p05': float(np.percentile(values, 5)),
+        'median': float(np.median(values)),
+        'p95': float(np.percentile(values, 95)),
+        'max': float(np.max(values)),
+        'median_bootstrap_95': np.percentile(bootstrap_medians, [2.5, 97.5]).tolist(),
     }
 
 
-def embed(model, timing, keys):
+def embed(model, timing, keys, embedding_dim=None):
     result = model({'timing': timing, 'keys': keys.astype(np.int32)}, training=False).numpy()
     norms = np.linalg.norm(result, axis=1)
-    if result.ndim != 2 or result.shape[1] != 128 or np.any(~np.isfinite(norms)) or np.any(norms == 0):
-        raise ValueError('Encoder returned invalid embeddings.')
+    expected_dim = embedding_dim or model.output_shape[-1]
+    if result.ndim != 2 or result.shape[1] != expected_dim or np.any(~np.isfinite(norms)) or np.any(norms == 0):
+        raise ValueError(f'Encoder returned invalid embeddings (expected [N, {expected_dim}], got {result.shape}).')
     return result / norms[:, None], result
 
 
@@ -69,62 +75,111 @@ def make_centroid(raw):
     return center / norm
 
 
-def evaluate(profile_path, text, trials):
+def evaluate(profile_path, text, trials, target_user=None, config_path=None, model_path=ENCODER_PATH):
     if trials <= 0:
         raise ValueError('Trials must be positive.')
-    
+
     profile = json.loads(profile_path.read_text(encoding='utf-8'))
+    
+    # Jesli nie podano jawnie --user, pobieramy tozsamosc bezposrednio z profilu
+    profile_user = int(profile['user_id'])
+    if target_user is None:
+        target_user = profile_user
+    elif target_user != profile_user:
+        raise ValueError(
+            f'Target user mismatch: CLI specified user {target_user}, '
+            f'but profile was generated for user {profile_user}.'
+        )
+
     timing, keys, users, mean, std = load_data()
-    enrollment, target_probe = enrollment_rows(users, 0)
-    
-    if profile['user_id'] != 0 or profile['enrollment_rows'] != enrollment.tolist():
+    enrollment, target_probe = enrollment_rows(users, target_user)
+
+    if profile['enrollment_rows'] != enrollment.tolist():
         raise ValueError('Profile does not match target enrollment; refusing possible data leakage.')
-        
+
     verifier = verifier_module()
-    model = tf.keras.models.load_model(ENCODER_PATH)
-    unit, raw = embed(model, timing, keys)
+    model = tf.keras.models.load_model(model_path)
+
+    config = {}
+    if config_path and Path(config_path).is_file():
+        with open(config_path, 'r', encoding='utf-8') as file:
+            config = json.load(file)
+    else:
+        candidate = Path(model_path).parent / Path(model_path).name.replace('encoder_', 'config_').replace('.keras', '.json')
+        if candidate.is_file():
+            with open(candidate, 'r', encoding='utf-8') as file:
+                config = json.load(file)
+
+    embedding_dim = int(config.get('EMBEDDING_DIM') or config.get('embedding_dim') or model.output_shape[-1])
+    max_section_len = int(config.get('MAX_SECTION_LEN') or config.get('max_section_len') or timing.shape[1])
+
+    unit, raw = embed(model, timing, keys, embedding_dim=embedding_dim)
     center = make_centroid(raw[enrollment])
+
+    attack_config = json.loads(ATTACK_CONFIG_PATH.read_text(encoding='utf-8'))
+    calibration = attack_config['calibration_user_ids']
     
-    eligible = [int(u) for u in np.unique(users) if u != 0 and np.count_nonzero(users == u) > ENROLLMENT_SIZE]
-    calibration, test_users = np.array_split(eligible, 2)
+    if target_user in calibration:
+        raise ValueError("Krytyczny błąd: Ofiara znajduje się w grupie kalibracyjnej!")
+
+    eligible = [
+        int(u) for u in np.unique(users) 
+        if u != target_user and np.count_nonzero(users == u) > ENROLLMENT_SIZE
+    ]
+    test_users = [u for u in eligible if u not in calibration]
+    
     cal_centers, cal_probe = [], []
-    
+
     for user in calibration:
         enroll, probe = enrollment_rows(users, user)
         cal_centers.append(make_centroid(raw[enroll]))
         cal_probe.append(unit[probe])
-        
+
     genuine = np.concatenate([probes @ cal_centers[i] for i, probes in enumerate(cal_probe)])
-    impostor = np.concatenate([probes @ cal_centers[(i + 1) % len(cal_centers)] for i, probes in enumerate(cal_probe)])
+    impostor = np.concatenate([
+        probes @ cal_centers[j] 
+        for i, probes in enumerate(cal_probe) 
+        for j in range(len(cal_centers)) 
+        if i != j
+    ])
     thresholds = np.unique(np.concatenate([genuine, impostor]))
     errors = [(abs(np.mean(impostor >= t) - np.mean(genuine < t)), float(t)) for t in thresholds]
     threshold = min(errors)[1]
-    
+
     target_genuine = unit[target_probe] @ center
     impostor_rows = np.concatenate([enrollment_rows(users, user)[1] for user in test_users])
     target_impostor = unit[impostor_rows] @ center
-    
+
     modes = {}
     for mode in ('baseline', 'empirical'):
         values = []
         for seed in range(trials):
             events = schedule.generate(text, profile, seed, mode)
             tuples = [(event['press_ms'] / 1000, event['release_ms'] / 1000, event['key']) for event in events]
-            x, k = verifier.prepare_input(tuples, mean, std)
-            vector, _ = embed(model, x, k)
+            
+            if 'max_section_len' in verifier.prepare_input.__code__.co_varnames:
+                x, k = verifier.prepare_input(tuples, mean, std, max_section_len=max_section_len)
+            else:
+                x, k = verifier.prepare_input(tuples, mean, std)
+
+            vector, _ = embed(model, x, k, embedding_dim=embedding_dim)
             values.append(float(vector[0] @ center))
+
         modes[mode] = {
-            **summary(values), 'scores': values,
+            **summary(values),
+            'scores': values,
             'accepted_count': int(np.count_nonzero(np.asarray(values) >= threshold)),
-            'accepted_fraction': float(np.mean(np.asarray(values) >= threshold))
+            'accepted_fraction': float(np.mean(np.asarray(values) >= threshold)),
         }
-        
+
     return {
-        'target_user': 0, 'enrollment_rows': enrollment.tolist(),
+        'target_user': target_user,
+        'enrollment_rows': enrollment.tolist(),
         'calibration_threshold': threshold,
         'target_false_reject_rate': float(np.mean(target_genuine < threshold)),
         'target_false_accept_rate': float(np.mean(target_impostor >= threshold)),
-        'seeds': list(range(trials)), 'synthetic': modes,
+        'seeds': list(range(trials)),
+        'synthetic': modes,
     }
 
 
@@ -134,16 +189,29 @@ def save_json(path, value):
         json.dump(value, file, indent=2, allow_nan=False)
 
 
-def main():
+def parse_arguments():
     parser = argparse.ArgumentParser(description='Evaluate a generated profile offline against the model.')
     parser.add_argument('--profile', type=Path, required=True, help='Path to the user profile JSON.')
     parser.add_argument('--text', required=True, help='Phrase to type.')
     parser.add_argument('--trials', type=int, default=20, help='Number of generation attempts.')
+    parser.add_argument('--user', type=int, default=None, help='Target user ID (if omitted, extracted from profile).')
+    parser.add_argument('--config', type=Path, help='Path to model configuration JSON.')
+    parser.add_argument('--model', type=Path, default=ENCODER_PATH, help='Path to trained encoder Keras model.')
     parser.add_argument('--output', type=Path, help='Where to save the evaluation results.')
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    result = evaluate(args.profile, args.text, args.trials)
-    
+
+def main():
+    args = parse_arguments()
+    result = evaluate(
+        args.profile,
+        args.text,
+        args.trials,
+        target_user=args.user,
+        config_path=args.config,
+        model_path=args.model,
+    )
+
     if args.output:
         save_json(args.output, result)
         print(f'Evaluation saved to {args.output}')

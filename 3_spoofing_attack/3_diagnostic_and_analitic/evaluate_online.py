@@ -54,22 +54,29 @@ def timing_summary(events):
     }
 
 
-def embed(model, timing, keys):
+def embed(model, timing, keys, embedding_dim=None):
     result = model({'timing': timing, 'keys': keys.astype(np.int32)}, training=False).numpy()
     norms = np.linalg.norm(result, axis=1)
-    if result.ndim != 2 or result.shape[1] != 128 or np.any(~np.isfinite(norms)) or np.any(norms == 0):
-        raise ValueError('Encoder returned invalid embeddings.')
+    expected_dim = embedding_dim or model.output_shape[-1]
+    
+    if result.ndim != 2 or result.shape[1] != expected_dim or np.any(~np.isfinite(norms)) or np.any(norms == 0):
+        raise ValueError(f'Encoder returned invalid embeddings (expected [N, {expected_dim}]).')
     return result / norms[:, None], result
 
 
-def evaluate_traces(sender_path, receiver_path):
+def evaluate_traces(sender_path, receiver_path, config_path, model_path, centroid_path):
     sender = json.loads(sender_path.read_text(encoding='utf-8'))
     receiver = json.loads(receiver_path.read_text(encoding='utf-8'))
+    config = json.loads(config_path.read_text(encoding='utf-8'))
+    
+    max_len = config['max_section_len']
+    embedding_dim = config['embedding_dim']
     
     if sender['trial_id'] != receiver['trial_id']:
         raise ValueError('Sender and receiver trial IDs differ.')
         
-    intended, captured = sender['events'][:80], receiver['events']
+    intended = sender['events'][:max_len]
+    captured = receiver['events'][:max_len]
     
     if [event['key'] for event in intended] != [event['key'] for event in captured]:
         mismatch = next((index for index, (a, b) in enumerate(zip(intended, captured))
@@ -82,14 +89,19 @@ def evaluate_traces(sender_path, receiver_path):
         
     verifier = verifier_module()
     _, _, _, mean, std = load_data()
-    model = tf.keras.models.load_model(ENCODER_PATH)
-    centroid = np.load(CENTROID_PATH)
+    model = tf.keras.models.load_model(model_path)
+    centroid = np.load(centroid_path)
     
     scores = []
     for events in (intended, captured):
         tuples = [(event['press_ms'] / 1000, event['release_ms'] / 1000, event['key']) for event in events]
-        x, k = verifier.prepare_input(tuples, mean, std)
-        vector, _ = embed(model, x, k)
+        
+        if 'max_section_len' in verifier.prepare_input.__code__.co_varnames:
+            x, k = verifier.prepare_input(tuples, mean, std, max_section_len=max_len)
+        else:
+            x, k = verifier.prepare_input(tuples, mean, std)
+            
+        vector, _ = embed(model, x, k, embedding_dim=embedding_dim)
         scores.append(float(vector[0] @ centroid))
         
     if not np.isclose(scores[1], receiver['score'], atol=1e-5):
@@ -133,15 +145,24 @@ def save_json(path, value):
     with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
         json.dump(value, file, indent=2, allow_nan=False)
 
-
-def main():
+def parse_arguments():
     parser = argparse.ArgumentParser(description='Evaluate and compare hardware traces from a physical attack.')
     parser.add_argument('--sender', type=Path, required=True, help='Sender trace JSON file from Raspberry Pi.')
     parser.add_argument('--receiver', type=Path, required=True, help='Receiver trace JSON file from Windows Host.')
+    parser.add_argument('--config', type=Path, required=True, help='Path to the attack configuration JSON.')
+    parser.add_argument('--model', type=Path, required=True, help='Path to the specific Keras model used in trial.')
+    parser.add_argument('--centroid', type=Path, required=True, help='Path to the target user centroid.')
     parser.add_argument('--output', type=Path, help='Where to save the detailed comparison report.')
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    result = evaluate_traces(args.sender, args.receiver)
+def main():
+    args = parse_arguments()
+    result = evaluate_traces(
+        args.sender, args.receiver, 
+        config_path=args.config, 
+        model_path=args.model, 
+        centroid_path=args.centroid
+    )
     
     if args.output:
         save_json(args.output, result)
