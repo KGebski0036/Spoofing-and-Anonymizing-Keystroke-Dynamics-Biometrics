@@ -5,26 +5,20 @@ import os
 import sys
 from pathlib import Path
 
-import joblib
 import numpy as np
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
 
-CURRENT_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = CURRENT_DIR.parent
-
 from shared_logic import experiment_schedule as schedule
+from shared_logic.model_metadata import file_sha256, load_evaluation_data, model_metadata_path
 
 
-def load_data():
-    meta = joblib.load(META_PATH)
-    with np.load(EVALUATION_DATA_PATH) as data:
-        timing, keys, users = (data[name].copy() for name in ('timing', 'keys', 'user'))
-    mean, std = np.asarray(meta['mean']), np.asarray(meta['std'])
-    return timing, keys, users, mean, std
+def load_data(model_path=ENCODER_PATH):
+    return load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
 
 
 def enrollment_rows(users, user):
@@ -91,7 +85,7 @@ def evaluate(profile_path, text, trials, target_user=None, config_path=None, mod
             f'but profile was generated for user {profile_user}.'
         )
 
-    timing, keys, users, mean, std = load_data()
+    timing, keys, users, mean, std = load_data(model_path)
     enrollment, target_probe = enrollment_rows(users, target_user)
 
     if profile['enrollment_rows'] != enrollment.tolist():
@@ -100,23 +94,24 @@ def evaluate(profile_path, text, trials, target_user=None, config_path=None, mod
     verifier = verifier_module()
     model = tf.keras.models.load_model(model_path)
 
-    config = {}
-    if config_path and Path(config_path).is_file():
-        with open(config_path, 'r', encoding='utf-8') as file:
-            config = json.load(file)
-    else:
-        candidate = Path(model_path).parent / Path(model_path).name.replace('encoder_', 'config_').replace('.keras', '.json')
-        if candidate.is_file():
-            with open(candidate, 'r', encoding='utf-8') as file:
-                config = json.load(file)
-
-    embedding_dim = int(config.get('EMBEDDING_DIM') or config.get('embedding_dim') or model.output_shape[-1])
-    max_section_len = int(config.get('MAX_SECTION_LEN') or config.get('max_section_len') or timing.shape[1])
+    embedding_dim, max_section_len = verifier.load_model_metadata(model, config_path, model_path)
+    if timing.shape[1] != max_section_len:
+        raise ValueError('Evaluation data length does not match model configuration.')
 
     unit, raw = embed(model, timing, keys, embedding_dim=embedding_dim)
     center = make_centroid(raw[enrollment])
 
     attack_config = json.loads(ATTACK_CONFIG_PATH.read_text(encoding='utf-8'))
+    for path, key in (
+        (model_path, 'model_sha256'),
+        (model_metadata_path(model_path), 'model_metadata_sha256'),
+        (EVALUATION_DATA_PATH, 'evaluation_data_sha256'),
+        (META_PATH, 'evaluation_metadata_sha256'),
+    ):
+        if file_sha256(path) != attack_config[key]:
+            raise ValueError(f'Artifact {path} does not match the attack manifest ({key}).')
+        if profile.get(key) != attack_config[key]:
+            raise ValueError(f'Profile does not match the attack manifest ({key}).')
     calibration = attack_config['calibration_user_ids']
     
     if target_user in calibration:

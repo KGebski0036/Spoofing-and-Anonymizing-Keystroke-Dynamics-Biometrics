@@ -7,12 +7,13 @@ import threading
 import time
 from pathlib import Path
 
-import joblib
 import numpy as np
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from shared_logic import MaskedPooling, timing_features
+from shared_logic.model_metadata import file_sha256, load_model_metadata as load_scaler_metadata, model_metadata_path, model_sequence_length, scaler
 
 from settings import *
 
@@ -172,13 +173,18 @@ def load_model_metadata(model, config_path=None, model_path=ENCODER_PATH):
     if config_path and Path(config_path).is_file():
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
+        if 'model_sha256' in config:
+            if config['model_sha256'] != file_sha256(model_path):
+                raise ValueError('Model does not match the attack manifest.')
+            if config['model_metadata_sha256'] != file_sha256(model_metadata_path(model_path)):
+                raise ValueError('Model metadata does not match the attack manifest.')
     else:
         candidate = Path(model_path).parent / Path(model_path).name.replace('encoder_', 'config_').replace('.keras', '.json')
         if candidate.is_file():
             with open(candidate, 'r', encoding='utf-8') as f:
                 config = json.load(f)
 
-    embedding_dim = int(config.get('EMBEDDING_DIM') or config.get('embedding_dim') or model.output_shape[-1])
+    embedding_dim = int(model.output_shape[-1])
     
     timing_shape = getattr(model, 'input_shape', None)
     if isinstance(timing_shape, dict) and 'timing' in timing_shape:
@@ -187,17 +193,40 @@ def load_model_metadata(model, config_path=None, model_path=ENCODER_PATH):
         model_len = timing_shape[0][1]
     else:
         model_len = None
+    
+    config_embedding_dim = config.get('EMBEDDING_DIM') or config.get('embedding_dim')
+    config_model_len = config.get('MAX_SECTION_LEN') or config.get('max_section_len')
 
-    max_section_len = int(config.get('MAX_SECTION_LEN') or config.get('max_section_len') or model_len or MAX_SECTION_LEN)
+    if config_embedding_dim is not None and int(config_embedding_dim) != embedding_dim:
+        raise ValueError(
+            f"Konflikt architektoniczny: Manifest ataku podaje wymiar {config_embedding_dim}D, "
+            f"ale wczytany model w Kerasie ({Path(model_path).name}) produkuje wektory o rozmiarze {embedding_dim}D."
+        )
+        
+    if model_len is not None and config_model_len is not None and int(config_model_len) != model_len:
+        raise ValueError(
+            f"Konflikt architektoniczny: Manifest ataku deklaruje długość okna {config_model_len}, "
+            f"ale warstwa wejściowa modelu wymaga dokładnie {model_len} zdarzeń."
+        )
+
+    
+    if model_len is not None:
+        max_section_len = int(model_len)
+    elif config_model_len is not None:
+        max_section_len = int(config_model_len)
+    else:
+        max_section_len = MAX_SECTION_LEN
 
     return embedding_dim, max_section_len
 
 def load_verifier(centroid_path, config_path=None, model_path=ENCODER_PATH):
-    meta = joblib.load(META_PATH)
-    mean, std = meta['mean'], meta['std']
+    meta = load_scaler_metadata(model_path)
+    mean, std = scaler(meta)
     model = tf.keras.models.load_model(model_path)
     
     embedding_dim, max_section_len = load_model_metadata(model, config_path, model_path)
+    if model_sequence_length(model, meta) != max_section_len:
+        raise ValueError('Model input length does not match its configuration.')
     
     centroid = np.load(centroid_path)
     if (centroid.shape != (embedding_dim,) or not np.isfinite(centroid).all()

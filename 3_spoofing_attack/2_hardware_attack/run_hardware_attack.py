@@ -10,13 +10,15 @@ import threading
 import time
 import uuid
 import math
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, Path
 
-env = os.environ.copy()
-env['PYTHONPATH'] = str(PROJECT_ROOT)
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
 from shared_logic import experiment_schedule as schedule
+from shared_logic.model_metadata import file_sha256, model_metadata_path
+
+env = os.environ.copy()
+env['PYTHONPATH'] = os.pathsep.join(filter(None, (str(CODE_ROOT), env.get('PYTHONPATH'))))
 
 
 REMOTE_UPLOAD = """\
@@ -41,17 +43,34 @@ def validate_config(config):
     phrases = config['phrases']
     seeds = config['trial_seeds']
     max_len = config['max_section_len']
+    model_path = Path(config['model_path'])
+    fingerprints = (
+        (model_path, 'model_sha256'),
+        (model_metadata_path(model_path), 'model_metadata_sha256'),
+        (EVALUATION_DATA_PATH, 'evaluation_data_sha256'),
+        (META_PATH, 'evaluation_metadata_sha256'),
+    )
+    for path, key in fingerprints:
+        if file_sha256(path) != config[key]:
+            raise ValueError(f'Artifact {path} does not match the attack manifest ({key}).')
     
     if len(users) < 2 or len(set(users)) != len(users) or any(type(user) is not int or user <= 0 for user in users):
         raise ValueError('Select at least two distinct positive integer target user IDs.')
-    if set(users) & set(config['calibration_user_ids']) or config['enrollment_sections'] != 8:
-        raise ValueError('Targets must exclude calibration users and use eight enrollment sections.')
+        
+    if set(users) & set(config['calibration_user_ids']):
+        raise ValueError('Targets must exclude calibration users.')
+        
+    if config['enrollment_sections'] != ENROLLMENT_SIZE:
+        raise ValueError(f"Targets must use {ENROLLMENT_SIZE} enrollment sections (manifest defined {config['enrollment_sections']}).")
+        
     allowed = set('abcdefghijklmnopqrstuvwxyz0123456789 ')
     if (not phrases or any(len(text) <= max_len or not set(text) <= allowed for text in phrases)
             or len({text[:max_len] for text in phrases}) != len(phrases)):
         raise ValueError(f'Phrases must be longer than {max_len} lowercase ASCII characters, with distinct first {max_len} characters.')
+        
     if not seeds or any(type(seed) is not int for seed in seeds) or len(set(seeds)) != len(seeds):
         raise ValueError('Trial seeds must be distinct integers.')
+        
     return config
 
 
@@ -129,15 +148,21 @@ def create_artifacts(config, run_dir):
     for user in config['target_user_ids']:
         profile_path = run_dir / f'profile_{user}.json'
         subprocess.run([sys.executable, str(PROFILE_SCRIPT), '--user', str(user),
-                        '--output', str(profile_path)], env=env, check=True, timeout=START_TIMEOUT)
+                        '--model', config['model_path'], '--output', str(profile_path)],
+                       env=env, check=True, timeout=START_TIMEOUT)
         
         profiles[user] = json.loads(profile_path.read_text(encoding='utf-8'))
         if profiles[user]['user_id'] != user:
             raise ValueError(f'Profile provenance mismatch for user {user}.')
+        for key in ('model_sha256', 'model_metadata_sha256',
+                    'evaluation_data_sha256', 'evaluation_metadata_sha256'):
+            if profiles[user].get(key) != config[key]:
+                raise ValueError(f'Profile artifact mismatch for user {user}: {key}.')
             
         centroid_path = run_dir / f'centroid_{user}.npy'
         subprocess.run([sys.executable, str(CENTROID_SCRIPT), '--user', str(user),
-                        '--output', str(centroid_path)], env=env, check=True, timeout=START_TIMEOUT)
+                        '--model', config['model_path'], '--output', str(centroid_path)],
+                       env=env, check=True, timeout=START_TIMEOUT)
                         
         if not centroid_path.is_file():
             raise FileNotFoundError(
@@ -171,7 +196,7 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
     
     command = [sys.executable, '-u', str(VERIFIER_SCRIPT), '--user', str(user),
                '--centroid', str(centroids[user]), '--trial-id', trial['trial_id'],
-               '--config', str(ATTACK_CONFIG_PATH), '--model', str(ENCODER_PATH),
+               '--config', str(ATTACK_CONFIG_PATH), '--model', config['model_path'],
                '--result', str(result_path), '--expected-keys-stdin']
     
     command.extend(['--trace', str(receiver_trace)])
@@ -213,7 +238,7 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
             '--sender', str(sender_trace),
             '--receiver', str(receiver_trace),
             '--config', str(ATTACK_CONFIG_PATH),
-            '--model', str(ENCODER_PATH),
+            '--model', config['model_path'],
             '--centroid', str(centroids[user]),
             '--output', str(evaluation_output)
         ]

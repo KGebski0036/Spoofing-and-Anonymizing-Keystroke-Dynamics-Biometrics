@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -11,9 +12,9 @@ import numpy as np
 import pandas as pd
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(__file__).resolve().parent / 'embedding_data'
-OUTPUT_DIR = Path(__file__).resolve().parent / 'analize_results'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from settings import ANALYSIS_RESULTS_DIR, EMBEDDING_DATA_DIR, MASTER_RESULTS_CSV
+
 PARAMETERS = [
     'MAX_SECTION_LEN', 'TRAIN_USERS', 'EPOCHS', 'EMBEDDING_DIM',
     'COSINE_SCALE', 'COSINE_MARGIN',
@@ -31,9 +32,9 @@ METRICS = {
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Compare models from the open-set sweep.')
-    parser.add_argument('--csv', type=Path, default=PROJECT_ROOT / 'sweep_master_results.csv')
-    parser.add_argument('--curves-dir', type=Path, default=DATA_DIR)
-    parser.add_argument('--output-dir', type=Path, default=OUTPUT_DIR)
+    parser.add_argument('--csv', type=Path, default=MASTER_RESULTS_CSV)
+    parser.add_argument('--curves-dir', type=Path, default=EMBEDDING_DATA_DIR)
+    parser.add_argument('--output-dir', type=Path, default=ANALYSIS_RESULTS_DIR)
     parser.add_argument('--eval-set', default='eval_val')
     parser.add_argument('--enroll', type=int, default=5, help='Enrollment sections used for ranking (default: 5).')
     parser.add_argument('--metric', choices=METRICS, default='eer', help='Ranking metric (default: eer).')

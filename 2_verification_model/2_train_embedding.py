@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import joblib
 import tensorflow as tf
 from sklearn.metrics import auc, roc_curve
 from tensorflow.keras import Model
@@ -19,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from settings import *
 from shared_logic import MaskedPooling, CosineClassifier
+from shared_logic.model_metadata import (
+    file_sha256, load_model_metadata, model_metadata_path, model_sequence_length,
+    scaler, truncate_inputs, verify_dataset,
+)
 
 
 def build_encoder(sequence_length, feature_count):
@@ -183,17 +188,20 @@ def evaluate_open_set(embeddings, users, enroll_size, repeats, rng):
 
 
 def load_train_data():
-    train_path = os.path.join(EMBEDDING_DATA_DIR, 'train.npz')
+    train_path = TRAIN_DATA_PATH
     if not os.path.isfile(train_path):
         raise FileNotFoundError(f"Training data not found: '{train_path}'.")
     return dict(np.load(train_path))
 
 
-def load_evaluation_set(split):
+def load_evaluation_set(split, sequence_length):
     path = {'val': VALIDATION_DATA_PATH, 'test': EVALUATION_DATA_PATH}[split]
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Evaluation data not found: '{path}'.")
-    return {f'eval_{split}': dict(np.load(path))}
+    with np.load(path, allow_pickle=False) as archive:
+        data = dict(archive)
+    data['timing'], data['keys'] = truncate_inputs(data['timing'], data['keys'], sequence_length)
+    return {f'eval_{split}': data}
 
 
 def make_training_datasets(train, rng):
@@ -310,10 +318,9 @@ def prepare_data_for_encoder(encoder_path):
         raise FileNotFoundError(f"Config for '{encoder_path.name}' not found: '{config_path}'.")
     config = json.loads(config_path.read_text(encoding='utf-8'))
 
-    override_path = PROJECT_ROOT / 'sweep_override.json'
-    if override_path.exists():
-        raise RuntimeError(f"'{override_path}' exists; a sweep is probably running.")
-    override_path.write_text(json.dumps(config), encoding='utf-8')
+    override_path = OVERRIDE_FILE
+    with override_path.open('x', encoding='utf-8') as file:
+        json.dump(config, file)
     try:
         subprocess.run([sys.executable, str(VERIFICATION_DIR / '1_prepare_embedding_data.py')], check=True)
     finally:
@@ -327,15 +334,35 @@ def main():
     tf.keras.utils.set_random_seed(RANDOM_SEED)
 
     if args.encoder is None:
-        evaluation_sets = load_evaluation_set(args.split)
+        meta = joblib.load(META_PATH)
+        scaler(meta)
+        verify_dataset(meta, TRAIN_DATA_PATH)
+        verify_dataset(meta, VALIDATION_DATA_PATH if args.split == 'val' else EVALUATION_DATA_PATH)
+        train_data = load_train_data()
+        evaluation_sets = load_evaluation_set(args.split, train_data['timing'].shape[1])
         rng = np.random.default_rng(RANDOM_SEED)
-        encoder, training_info = train_encoder(load_train_data(), rng)
+        encoder, training_info = train_encoder(train_data, rng)
         encoder.save(ENCODER_PATH)
+        meta['model_sha256'] = file_sha256(ENCODER_PATH)
+        meta['sequence_length'] = int(encoder.input_shape[0][1])
+        joblib.dump(meta, model_metadata_path(ENCODER_PATH))
         print(f"Encoder saved to '{ENCODER_PATH}'.")
     else:
-        config = prepare_data_for_encoder(args.encoder)
-        evaluation_sets = load_evaluation_set(args.split)
+        original_meta = load_model_metadata(args.encoder)
         encoder = tf.keras.models.load_model(args.encoder)
+        sequence_length = model_sequence_length(encoder, original_meta)
+        config = prepare_data_for_encoder(args.encoder)
+        regenerated_meta = joblib.load(META_PATH)
+        original_mean, original_std = scaler(original_meta)
+        current_mean, current_std = scaler(regenerated_meta)
+        if (not np.array_equal(original_mean, current_mean)
+                or not np.array_equal(original_std, current_std)
+                or any(original_meta[key] != regenerated_meta[key]
+                       for key in ('train_user_ids', 'val_user_ids', 'test_user_ids'))):
+            raise ValueError('Regenerated data does not reproduce the saved model scaler and participants.')
+        evaluation_path = VALIDATION_DATA_PATH if args.split == 'val' else EVALUATION_DATA_PATH
+        verify_dataset(original_meta, evaluation_path)
+        evaluation_sets = load_evaluation_set(args.split, sequence_length)
         training_info = {'encoder_file': args.encoder.name, **config}
 
     results, curves = evaluate_all(encoder, evaluation_sets)

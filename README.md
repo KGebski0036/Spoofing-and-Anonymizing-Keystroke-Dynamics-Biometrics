@@ -105,6 +105,35 @@ Do przechwytywania fizycznych zdarzeń z podłączonej do Raspberry Pi klawiatur
 5. Skrypt uruchamiany jest jako usługa systemowa pi-keyboard.service, posiadająca zależność od uprzedniego wystartowania interfejsu USB Gadget (Requires=usb-gadget.service).
     
 
+## Konfiguracja ścieżek
+
+Ustawienia ścieżek w `settings` można nadpisać zmiennymi środowiskowymi o prefiksie `KDB_`. Bez nich obowiązują dotychczasowe lokalizacje w repozytorium. Zmienne są dziedziczone przez lokalne podprocesy; ścieżka do kodu importowanego w Pythonie jest wyznaczana niezależnie od katalogu roboczego i zachowuje istniejące `PYTHONPATH`.
+
+Ścieżki względne są rozwiązywane względem `KDB_PROJECT_ROOT`, a sam względny `KDB_PROJECT_ROOT` względem katalogu kodu. Pusta wartość jest błędem. Nadpisanie katalogu zmienia domyślne ścieżki znajdujących się w nim plików; jawne nadpisanie pliku ma pierwszeństwo.
+
+| Zmienna | Znaczenie |
+|---|---|
+| `KDB_PROJECT_ROOT` | Katalog bazowy ścieżek projektu; domyślnie katalog repozytorium. |
+| `KDB_VERIFICATION_DIR`, `KDB_ATTACK_DIR` | Katalogi kodu etapów weryfikacji i ataku. |
+| `KDB_KEYSTROKE_DATA_DIR`, `KDB_EMBEDDING_DATA_DIR` | Katalog danych surowych oraz danych modelu. |
+| `KDB_TRAIN_DATA_PATH`, `KDB_VALIDATION_DATA_PATH`, `KDB_EVALUATION_DATA_PATH` | Pliki zbiorów treningowego, walidacyjnego i testowego. |
+| `KDB_META_PATH`, `KDB_ENCODER_PATH` | Metadane aktualnego zbioru i domyślny encoder. Metadane konkretnego modelu nadal znajdują się obok jego wag. |
+| `KDB_ATTACK_RESULTS_DIR`, `KDB_ATTACK_CONFIG_PATH`, `KDB_CENTROID_PATH` | Wyniki, manifest ataku i domyślny centroid. |
+| `KDB_ATTACK_SETUP_DIR`, `KDB_ATTACK_HARDWARE_DIR`, `KDB_ATTACK_PI_SITE_DIR` | Katalogi skryptów ataku. |
+| `KDB_VERIFIER_SCRIPT`, `KDB_CENTROID_SCRIPT`, `KDB_PROFILE_SCRIPT`, `KDB_EVALUATE_ONLINE_SCRIPT` | Jawne ścieżki do skryptów uruchamianych przez orkiestrator. |
+| `KDB_OVERRIDE_FILE`, `KDB_REGISTRY_FILE`, `KDB_MASTER_RESULTS_CSV` | Plik override, rejestr i wyniki sweepu. |
+| `KDB_ANALYSIS_RESULTS_DIR` | Katalog wykresów analizy modeli. |
+| `KDB_HID_PATH` | Plik urządzenia HID na Raspberry Pi; domyślnie `/dev/hidg0`. |
+
+Przykład na Windows, przed uruchomieniem programu:
+
+```powershell
+$env:KDB_EMBEDDING_DATA_DIR = 'D:\eksperyment\dane'
+$env:KDB_ATTACK_RESULTS_DIR = 'D:\eksperyment\wyniki'
+```
+
+Katalogi nadrzędne jawnie wskazanych plików muszą istnieć. Zbiory treningowy, walidacyjny i testowy muszą mieć różne ścieżki i nazwy plików, ponieważ nazwy są kluczami sum kontrolnych w metadanych. Zmienne hosta nie są automatycznie przesyłane przez SSH: ustawienia urządzenia Raspberry Pi należy skonfigurować osobno w jego środowisku. Błędny JSON lub niedozwolone klucze w pliku override zatrzymują program zamiast po cichu stosować inne ustawienia. Sweep nie nadpisuje już istniejącego pliku override.
+
 ## Budowa modelu biometrycznej weryfikacji użytkownika
 Kluczowym elementem od którego rozpoczęto pracę jest stworzenie systemu rozpoznawania tożsamości użytkownika na podstawie dynamiki pisania na klawiaturze (ang. *Keystroke Dynamics*). Wstępne system oparto na architekturze rekurencyjnej sieci neuronowej LSTM działającej jako klasyfikator w zbiorze zamkniętym (ang. *Closed-Set Identification*). Model ten pozwolił na weryfikację struktury danych, jednak ze względu na ograniczoną liczbę próbek przypadających na jednego użytkownika osiągał niską dokładność na poziomie ok. 41%. 
 
@@ -150,7 +179,7 @@ Gotowe tensory zapisywane są w trzech rozłącznych archiwach (3-way split):
 - `eval_val.npz` - zbiór walidacyjny tożsamości nienależących do zbioru treningowego, dedykowany do doboru hiperparametrów w procedurze przeszukiwania siatki (Grid Search / Sweep),
 - `eval_test.npz` - odizolowany zbiór testowy typu hold-out, służący wyłącznie do ostatecznej ewaluacji najlepszego modelu oraz testów podatności HIL (co eliminuje błąd test-set selection bias).
 
-Dodatkowo generowany jest plik `meta.joblib`, przechowujący parametry skalowania Z-score (`mean`, `std`) wyliczone wyłącznie na bazie zbioru treningowego oraz listy identyfikatorów użytkowników dla każdego z trzech podzbiorów.
+Dodatkowo generowany jest plik `meta.joblib`, opisujący aktualnie przygotowane archiwa: zawiera `mean`, `std`, identyfikatory uczestników i sumy SHA-256 archiwów. Jest to metadana zbiorów, a nie uniwersalny scaler wszystkich modeli.
 
 ### Podział walidacyjny i przygotowanie strumieni danych
 
@@ -211,7 +240,7 @@ Dobór metryk ewaluacyjnych podporządkowano założeniom adaptacyjnego uwierzyt
   Odsetek prób, w których właściwa tożsamość znalazła się odpowiednio na pierwszej, w pierwszych 5 lub 10 pozycjach najbardziej zbliżonych szablonów.
 * **Equal Error Rate (EER):**
   Wyznacza punkt na krzywej ROC, w którym różnica FAR (False Acceptance Rate) i FRR (False Rejection Rate) jest najmnejsza.
-* **$FRR_{FAR=1\%}$ oraz $FRR_{FAR=0.1\%}$:**
+* $\text{FRR}_{\text{FAR}=1\%}$ oraz $\text{FRR}_{\text{FAR}=0.1\%}$
   Prawdopodobieństwo fałszywego odrzucenia autentycznego użytkownika przy zachowaniu rygorystycznych progów akceptacji obcych.
 * **AUC (Area Under Curve):** 
   Całkowite pole pod krzywą ROC, ilustrujące ogólną sprawność modelu na różnych poziomach progów decyzyjnych.
@@ -233,6 +262,13 @@ Mechanizm przeszukiwania siatki (Grid Search) oparty na tym skrypcie realizuje n
 - **Izolacja pamięci**: Aby zapobiec fragmentacji i wyciekom pamięci GPU/RAM podczas treningu zastosowano wzorzec process spawning. Skrypt `run_model_sweep.py` za pomocą biblioteki subprocess wywołuje procesy uczące. Po zakończeniu zadania przez każdy podproces pamięć jest systemowo i całkowicie zwalniana.
 
 - **Zapis konfiguracji modelu**: Skrypt przydziela każdemu trenowanemu wariantowi unikalny identyfikator skrótu na podstawie konfiguracji `config_id`. Model zapisywany jest do `encoder_<config_id>.keras`. Tworzony jest też plik opisujący parametry `config_<config_id>.json` zawierający między innymi `MAX_SECTION_LEN` i `EMBEDDING_DIM`.
+- **Scaler przypisany do modelu**: Dla każdego nowo wytrenowanego wariantu zapisywany jest `meta_<config_id>.joblib`, zawierający scaler treningowy, informacje o uczestnikach, długość sekwencji oraz SHA-256 wag. Trening poza sweepem zapisuje `meta_typing_encoder.joblib` obok `typing_encoder.keras`. Te pliki należy przechowywać razem z wagami.
+
+Starsze encodery bez własnych metadanych nie mogą być automatycznie powiązane z obecnym `meta.joblib`: należy przywrócić oryginalny artefakt z treningu w nowym formacie (w tym sumę wag i długość sekwencji) albo wytrenować wariant ponownie. Wznowienie starego sweepu nie odtwarza brakujących metadanych zakończonych konfiguracji. Starsze archiwa danych bez sum kontrolnych w `meta.joblib` wymagają ponownego przygotowania.
+
+Do przygotowania ataku należy wskazać wybrany model przez `prepare_attack.py --model <ścieżka>`. Manifest wiąże go z metadanymi modelu i aktualnym zbiorem testowym. Skrypty HIL sprawdzają sumy kontrolne; dane testowe są przeliczane ze scalera aktualnego zbioru na scaler modelu, z zachowaniem zerowego paddingu. Zbiór musi mieć okno co najmniej tak długie jak model, a jego użytkownicy nie mogą należeć do zbioru treningowego ani walidacyjnego modelu.
+
+Po wczytaniu archiwum `timing` i `keys` są przycinane do długości stałych wejść modelu. Długości wejść `timing` i `keys` oraz zapisane metadane muszą być zgodne; zbyt krótkie dane lub niezgodność powodują błąd przed inferencją.
 - **Zapis danych**: Na podstawie identyfikatora `config_id` generowany jest plik `curves_<config_id>.json` zawierający punkty krzywych ROC, DET i CMC do celu analizy wyników
 
 > Należy przygotować się na długie obliczenia. Testy przeprowadzono na osobistej maszynie co zajeło około ? dni pracy. (Przy okazji spaliłem 1 procesor)

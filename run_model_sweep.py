@@ -5,12 +5,12 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
+from settings import (
+    EMBEDDING_DATA_DIR, ENCODER_PATH, MASTER_RESULTS_CSV, OVERRIDE_FILE,
+    REGISTRY_FILE, VERIFICATION_DIR,
+)
+from shared_logic.model_metadata import model_metadata_path
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-OVERRIDE_FILE = PROJECT_ROOT / 'sweep_override.json'
-REGISTRY_FILE = PROJECT_ROOT / 'sweep_registry.json'
-MASTER_RESULTS_CSV = PROJECT_ROOT / 'sweep_master_results.csv'
 
 # Definicja przestrzeni hiperparametrów
 PARAM_GRID = {
@@ -79,12 +79,17 @@ def main():
     
     print(f"INITIALIZING SWEEP: {total_models} configurations detected.", flush=True)
     
+    with OVERRIDE_FILE.open('x', encoding='utf-8') as file:
+        json.dump({}, file)
     try:
         for idx, config in enumerate(combinations, start=1):
             config_id = hash_config(config)
             progress = (idx / total_models) * 100
             
             if config_id in registry and registry[config_id].get('status') == 'completed':
+                model_meta = EMBEDDING_DATA_DIR / f'meta_{config_id}.joblib'
+                if not model_meta.is_file():
+                    print(f"[{progress:5.1f}%] WARNING {config_id}: completed legacy model has no model-specific metadata.", flush=True)
                 print(f"[{progress:5.1f}%] SKIPPING {config_id}: Already completed.", flush=True)
                 continue
                 
@@ -95,27 +100,29 @@ def main():
                 
             start_time = time.time()
             try:
-                run_subprocess(PROJECT_ROOT / '2_verification_model' / '1_prepare_embedding_data.py')
-                run_subprocess(PROJECT_ROOT / '2_verification_model' / '2_train_embedding.py')
+                run_subprocess(VERIFICATION_DIR / '1_prepare_embedding_data.py')
+                run_subprocess(VERIFICATION_DIR / '2_train_embedding.py')
                 
-                results_path = PROJECT_ROOT / '2_verification_model' / 'embedding_data' / 'open_set_results.json'
+                results_path = EMBEDDING_DATA_DIR / 'open_set_results.json'
                 with results_path.open('r', encoding='utf-8') as f:
                     results = json.load(f)
                     
-                update_master_csv(config_id, config, results)
-                registry[config_id] = {'status': 'completed', 'duration': time.time() - start_time, 'config': config}
-                save_registry(registry)
-                
                 # Zapisanie udanego modelu i krzywych pod unikalną nazwą dla późniejszego wyboru
-                data_dir = PROJECT_ROOT / '2_verification_model' / 'embedding_data'
-                model_src = data_dir / 'typing_encoder.keras'
-                if model_src.exists():
-                    model_src.replace(data_dir / f'encoder_{config_id}.keras')
-                    with (data_dir / f'config_{config_id}.json').open('w', encoding='utf-8') as f:
-                        json.dump(config, f, indent=2)
+                data_dir = EMBEDDING_DATA_DIR
+                model_src = ENCODER_PATH
+                meta_src = model_metadata_path(model_src)
+                if not model_src.is_file() or not meta_src.is_file():
+                    raise FileNotFoundError('Training did not produce both an encoder and its metadata.')
+                meta_src.replace(data_dir / f'meta_{config_id}.joblib')
+                model_src.replace(data_dir / f'encoder_{config_id}.keras')
+                with (data_dir / f'config_{config_id}.json').open('w', encoding='utf-8') as f:
+                    json.dump(config, f, indent=2)
                 curves_src = data_dir / 'open_set_curves.json'
                 if curves_src.exists():
                     curves_src.replace(data_dir / f'curves_{config_id}.json')
+                update_master_csv(config_id, config, results)
+                registry[config_id] = {'status': 'completed', 'duration': time.time() - start_time, 'config': config}
+                save_registry(registry)
                     
             except Exception as e:
                 print(f"\nERROR running config {config_id}: {e}", flush=True)

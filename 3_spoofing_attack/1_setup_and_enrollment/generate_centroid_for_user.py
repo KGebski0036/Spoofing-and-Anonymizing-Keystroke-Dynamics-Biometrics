@@ -1,10 +1,14 @@
 import argparse
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
 from shared_logic import MaskedPooling
+from shared_logic.model_metadata import load_evaluation_data
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
@@ -14,14 +18,12 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description='Generate an enrollment centroid.')
     parser.add_argument('--user', type=int, default=0)
     parser.add_argument('--output', help='Output path; defaults to biometric_centroid_USER.npy.')
+    parser.add_argument('--model', type=Path, default=ENCODER_PATH)
     return parser.parse_args()
 
 
-def load_dataset():
-    with np.load(EVALUATION_DATA_PATH) as dataset:
-        timing = dataset['timing']
-        keys = dataset['keys']
-        users = dataset['user']
+def load_dataset(model_path=ENCODER_PATH):
+    timing, keys, users, _, _ = load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
 
     if keys.shape != timing.shape[:2]:
         raise ValueError(f"Expected keys shape {timing.shape[:2]}, got {keys.shape}.")
@@ -41,8 +43,8 @@ def extract_user_sections(timing, keys, users, target_user):
     return timing[user_rows], keys[user_rows]
 
 
-def compute_embeddings(timing_sections, key_sections):
-    model = tf.keras.models.load_model(ENCODER_PATH)
+def compute_embeddings(timing_sections, key_sections, model_path=ENCODER_PATH):
+    model = tf.keras.models.load_model(model_path)
     embeddings = model.predict(
         {
             'timing': timing_sections,
@@ -78,10 +80,10 @@ def save_centroid(centroid, target_user, custom_output_path):
 
 def main():
     args = parse_arguments()
-    timing, keys, users = load_dataset()
+    timing, keys, users = load_dataset(args.model)
     
     user_timing, user_keys = extract_user_sections(timing, keys, users, args.user)
-    embeddings = compute_embeddings(user_timing, user_keys)
+    embeddings = compute_embeddings(user_timing, user_keys, args.model)
     centroid = calculate_centroid(embeddings)
     
     save_centroid(centroid, args.user, args.output)

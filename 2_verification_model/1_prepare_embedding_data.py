@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from settings import *
 from shared_logic import timing_features
+from shared_logic.model_metadata import file_sha256
 
 COLUMNS = ['TEST_SECTION_ID', 'KEYSTROKE_ID', 'PRESS_TIME', 'RELEASE_TIME', 'KEYCODE']
 
@@ -80,6 +81,11 @@ def apply_scaler(timing, keys, mean, std):
     return scaled.astype(np.float32)
 
 def main():
+    dataset_paths = (TRAIN_DATA_PATH, VALIDATION_DATA_PATH, EVALUATION_DATA_PATH)
+    if len({path.resolve() for path in dataset_paths}) != len(dataset_paths):
+        raise ValueError('Training, validation and test paths must be different.')
+    if len({path.name for path in dataset_paths}) != len(dataset_paths):
+        raise ValueError('Training, validation and test file names must be distinct for metadata fingerprints.')
     all_files = sorted(glob.glob(os.path.join(KEYSTROKE_DATA_DIR, '*.txt')))
     if not all_files:
         raise FileNotFoundError(f"No .txt files found in '{KEYSTROKE_DATA_DIR}'.")
@@ -118,7 +124,7 @@ def main():
     eval_timing_test = apply_scaler(eval_timing_test, eval_keys_test, mean, std)
 
     os.makedirs(EMBEDDING_DATA_DIR, exist_ok=True)
-    np.savez(os.path.join(EMBEDDING_DATA_DIR, 'train.npz'),
+    np.savez(TRAIN_DATA_PATH,
              timing=train_timing, keys=train_keys, user=train_user_id)
     np.savez(VALIDATION_DATA_PATH, timing=eval_timing_val, keys=eval_keys_val, user=eval_user_val)
     np.savez(EVALUATION_DATA_PATH, timing=eval_timing_test, keys=eval_keys_test, user=eval_user_test)
@@ -130,8 +136,12 @@ def main():
             'train_user_ids': [user_id for user_id, _ in train_users],
             'val_user_ids': [user_id for user_id, _ in val_users],
             'test_user_ids': [user_id for user_id, _ in test_users],
+            'dataset_sha256': {
+                path.name: file_sha256(path)
+                for path in dataset_paths
+            },
         },
-        os.path.join(EMBEDDING_DATA_DIR, 'meta.joblib'),
+        META_PATH,
     )
     print(f"Saved {len(train_user_id):,} training, {len(eval_user_val):,} validation and "
           f"{len(eval_user_test):,} test sections to '{EMBEDDING_DATA_DIR}'.")

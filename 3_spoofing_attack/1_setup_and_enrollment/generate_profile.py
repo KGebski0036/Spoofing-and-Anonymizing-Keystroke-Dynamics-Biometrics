@@ -1,20 +1,18 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
-import joblib
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
+from shared_logic.model_metadata import file_sha256, load_evaluation_data, model_metadata_path
 
 
-def load_data():
-    meta = joblib.load(META_PATH)
-    with np.load(EVALUATION_DATA_PATH) as data:
-        timing, keys, users = (data[name].copy() for name in ('timing', 'keys', 'user'))
-    
-    mean, std = np.asarray(meta['mean']), np.asarray(meta['std'])
+def load_data(model_path=ENCODER_PATH):
+    timing, keys, users, mean, std = load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
     
     if users.shape != (len(timing),) or mean.shape != (3,) or std.shape != (3,):
         raise ValueError('User labels or scaler dimensions do not match.')
@@ -40,8 +38,8 @@ def enrollment_rows(users, user):
     return rows[:ENROLLMENT_SIZE], rows[ENROLLMENT_SIZE:]
 
 
-def build_profile(user):
-    timing, keys, users, mean, std = load_data()
+def build_profile(user, model_path=ENCODER_PATH):
+    timing, keys, users, mean, std = load_data(model_path)
     enrolled, _ = enrollment_rows(users, user)
     
     holds, flights, holds_by_key, flights_by_pair = [], [], {}, {}
@@ -69,6 +67,10 @@ def build_profile(user):
     return {
         'user_id': int(user), 
         'enrollment_rows': enrolled.tolist(),
+        'model_sha256': file_sha256(model_path),
+        'model_metadata_sha256': file_sha256(model_metadata_path(model_path)),
+        'evaluation_data_sha256': file_sha256(EVALUATION_DATA_PATH),
+        'evaluation_metadata_sha256': file_sha256(META_PATH),
         'mu_hold': float(np.mean(log_hold)), 
         'sigma_hold': float(np.std(log_hold)),
         'mu_flight': float(np.mean(log_flight)), 
@@ -84,9 +86,10 @@ def main():
     parser = argparse.ArgumentParser(description='Extract hardware spoofing profile from dataset.')
     parser.add_argument('--output', type=Path, required=True, help='Path to save the generated JSON profile.')
     parser.add_argument('--user', type=int, default=0, help='Target user ID to profile.')
+    parser.add_argument('--model', type=Path, default=ENCODER_PATH)
     args = parser.parse_args()
 
-    save_json(args.output, build_profile(args.user))
+    save_json(args.output, build_profile(args.user, args.model))
     print(f'Profile for user {args.user} saved to {args.output}')
 
 

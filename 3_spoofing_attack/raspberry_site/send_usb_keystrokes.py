@@ -10,8 +10,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+SHARED_LOGIC_DIR = PROJECT_ROOT / 'shared_logic'
+sys.path.insert(0, str(SHARED_LOGIC_DIR))
+
 from settings import *
-from shared_logic import experiment_schedule as schedule
+import experiment_schedule as schedule
 import hid_keyboard as simulator
 
 
