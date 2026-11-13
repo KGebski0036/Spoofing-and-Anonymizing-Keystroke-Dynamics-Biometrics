@@ -17,8 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import ATTACK_RESULTS_DIR
 
 
-CONDITION_ORDER = ('target_profile', 'other_user', 'dumb_bot')
+CONDITION_ORDER = ('genuine_playback', 'target_profile', 'other_user', 'dumb_bot')
 CONDITION_LABELS = {
+    'genuine_playback': 'Trace playback (ground truth)',
     'target_profile': 'Target profile',
     'other_user': 'Other user',
     'dumb_bot': 'Dumb bot',

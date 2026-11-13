@@ -72,7 +72,8 @@ def main():
         signal.signal(signal.SIGHUP, interrupt_on_termination)
         
     parser = argparse.ArgumentParser(description='Simulate empirical typing dynamics over USB HID.')
-    parser.add_argument('--profile', type=Path, required=True)
+    parser.add_argument('--profile', type=Path, help='Path to statistical profile.')
+    parser.add_argument('--raw-schedule', type=Path, help='Path to raw JSON playback schedule.')
     parser.add_argument('--text', required=True)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--trial-id', required=True)
@@ -84,11 +85,17 @@ def main():
     if args.trace and args.trace.exists():
         raise FileExistsError(f'Trace already exists: {args.trace}')
         
-    source = json.loads(args.profile.read_text(encoding='utf-8'))
-    events = schedule.generate(args.text, source, args.seed, 'empirical')
-    events = events[:args.max_len]
-    payload = {'trial_id': args.trial_id, 'mode': 'empirical', 'seed': args.seed,
-               'events': events}
+    if args.raw_schedule:
+        events = json.loads(args.raw_schedule.read_text(encoding='utf-8'))
+        events = events[:args.max_len]
+        payload = {'trial_id': args.trial_id, 'mode': 'playback', 'events': events}
+    elif args.profile:
+        source = json.loads(args.profile.read_text(encoding='utf-8'))
+        events = schedule.generate(args.text, source, args.seed, 'empirical')
+        events = events[:args.max_len]
+        payload = {'trial_id': args.trial_id, 'mode': 'empirical', 'seed': args.seed, 'events': events}
+    else:
+        parser.error("Należy podać albo --profile, albo --raw-schedule.")
 
     with HID_PATH.open('wb', buffering=0) as device:
         with socket.create_connection((args.host, HOST_PORT), timeout=SOCKET_TIMEOUT) as connection:

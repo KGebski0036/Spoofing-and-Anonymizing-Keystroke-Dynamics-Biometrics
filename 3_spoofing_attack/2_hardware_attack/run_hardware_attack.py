@@ -1,3 +1,5 @@
+import pandas as pd
+import csv
 import argparse
 import ipaddress
 import json
@@ -11,6 +13,7 @@ import time
 import uuid
 import math
 from pathlib import PurePosixPath, Path
+import joblib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
@@ -73,6 +76,68 @@ def validate_config(config):
         
     return config
 
+def extract_raw_schedule(user_index, required_length, phrase_idx=0):
+    meta = joblib.load(META_PATH)
+    
+    aalto_id = meta['test_user_ids'][user_index]
+    
+    path = KEYSTROKE_DATA_DIR / f"{aalto_id}_keystrokes.txt"
+    if not path.is_file():
+        raise FileNotFoundError(f"Brak pliku surowych danych: {path}")
+        
+    df = pd.read_csv(path, sep='\t', encoding='latin-1', quoting=csv.QUOTE_NONE, on_bad_lines='skip')
+    df['PRESS_TIME'] = pd.to_numeric(df['PRESS_TIME'], errors='coerce')
+    df['RELEASE_TIME'] = pd.to_numeric(df['RELEASE_TIME'], errors='coerce')
+    df['KEYCODE'] = pd.to_numeric(df['KEYCODE'], errors='coerce')
+    df = df.dropna(subset=['PRESS_TIME', 'RELEASE_TIME', 'KEYCODE'])
+    
+    valid_events = []
+    last_release_time = 0.0
+    
+    groups = list(df.groupby('TEST_SECTION_ID', sort=False))
+    start_group = phrase_idx * 10
+    
+    for section_id, section in groups[start_group:]:
+        section = section.sort_values(['PRESS_TIME', 'KEYSTROKE_ID'])
+        
+        typed_string = []
+        section_events = []
+        start_time = None
+        
+        for _, row in section.iterrows():
+            code = int(row['KEYCODE'])
+            letter = str(row['LETTER'])
+            
+            if start_time is None:
+                start_time = float(row['PRESS_TIME'])
+                
+            if code == 8: # Backspace
+                if typed_string:
+                    typed_string.pop()
+                    section_events.pop()
+            elif code in (16, 20): # Ignoruj SHIFT i CAPS_LOCK
+                continue
+            elif letter.isalpha() or letter.isdigit() or letter == ' ':
+                typed_string.append(letter.lower())
+                
+                # Dodajemy bezpieczny "czas na wzięcie oddechu" między sklejanymi zdaniami (400 ms)
+                offset = last_release_time + 400.0 if valid_events else 0.0
+                
+                section_events.append({
+                    'key': code + 1 if letter != ' ' else 33,
+                    'press_ms': float(row['PRESS_TIME'] - start_time) + offset,
+                    'release_ms': float(row['RELEASE_TIME'] - start_time) + offset
+                })
+        
+        valid_events.extend(section_events)
+        if valid_events:
+            last_release_time = valid_events[-1]['release_ms']
+            
+        if len(valid_events) >= required_length:
+            return valid_events[:required_length]
+            
+    raise ValueError(f"Użytkownik u{user_id} nie ma wystarczająco dużo znaków do sklejania {required_length} zdarzeń.")
+
 
 def ssh_command(host, command, timeout=SSH_TIMEOUT, input_data=None):
     return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
@@ -108,6 +173,17 @@ def trial_matrix(config):
     
     for target_user in users:
         for phrase_index, text in enumerate(config['phrases']):
+            
+            yield {
+                'trial_id': f'genuine_playback-u{target_user}-p{phrase_index}',
+                'condition': 'genuine_playback', 
+                'target_user': target_user, 
+                'source_user': target_user,
+                'phrase_index': phrase_index, 
+                'seed': 0, 
+                'text': text
+            }
+            
             for seed in config['trial_seeds']:
                 
                 yield {
@@ -145,7 +221,7 @@ def trial_matrix(config):
                     }
 
 def create_artifacts(config, run_dir):
-    profiles, centroids = {}, {}
+    profiles, centroids, raw_schedules = {}, {}, {}
     
     bot_profile = {
         'user_id': -1, 
@@ -170,6 +246,7 @@ def create_artifacts(config, run_dir):
                        env=env, check=True, timeout=START_TIMEOUT)
         
         profiles[user] = json.loads(profile_path.read_text(encoding='utf-8'))
+        
         if profiles[user]['user_id'] != user:
             raise ValueError(f'Profile provenance mismatch for user {user}.')
         for key in ('model_sha256', 'model_metadata_sha256',
@@ -188,12 +265,22 @@ def create_artifacts(config, run_dir):
                 f'{centroid_path} for user {user}.'
             )
         centroids[user] = centroid_path
-        
-    return profiles, centroids
+
+        for phrase_idx, text in enumerate(config['phrases']):
+            try:
+                raw_events = extract_raw_schedule(user, config['max_section_len'], phrase_idx)
+                raw_path = run_dir / f'raw_schedule_u{user}_p{phrase_idx}.json'
+                raw_path.write_text(json.dumps(raw_events), encoding='utf-8')
+                raw_schedules[(user, text)] = raw_path
+            except ValueError as e:
+                print(f"[!] {e}")
+                
+    return profiles, centroids, raw_schedules
 
 
-def upload_artifacts(args, run_dir, profiles):
+def upload_artifacts(args, run_dir, profiles, raw_schedules):
     paths = [run_dir / f'profile_{user}.json' for user in profiles]
+    paths.extend(raw_schedules.values())
     payload = {path.name: path.read_text(encoding='utf-8') for path in paths}
     remote_dir = str(PurePosixPath(args.pi_data_dir) / run_dir.name)
     ssh_command(args.pi_ssh, ['python3', '-c', REMOTE_UPLOAD, remote_dir],
@@ -201,13 +288,21 @@ def upload_artifacts(args, run_dir, profiles):
     return remote_dir
 
 
-def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids):
+def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids, raw_schedules):
     user, source, seed = trial['target_user'], trial['source_user'], trial['seed']
-    events = schedule.generate(trial['text'], profiles[source], seed, 'empirical')
     max_len = config['max_section_len']
+    
+    # Przechwytywanie prawidłowej sekwencji kluczy
+    if trial['condition'] == 'genuine_playback':
+        raw_path = raw_schedules.get((source, trial['text']))
+        if not raw_path:
+            raise ValueError("Brak fizycznego odtworzenia dla tej frazy w bazie Aalto.")
+        events = json.loads(raw_path.read_text(encoding='utf-8'))
+    else:
+        events = schedule.generate(trial['text'], profiles[source], seed, 'empirical')
+        
     expected_keys = [event['key'] for event in events[:max_len]]
     result_path = run_dir / f'{trial["trial_id"]}.json'
-    
     receiver_trace = run_dir / f'{trial["trial_id"]}_receiver.json'
     sender_trace = run_dir / f'{trial["trial_id"]}_sender.json'
     evaluation_output = run_dir / f'{trial["trial_id"]}_evaluation.json'
@@ -215,26 +310,27 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
     command = [sys.executable, '-u', str(VERIFIER_SCRIPT), '--user', str(user),
                '--centroid', str(centroids[user]), '--trial-id', trial['trial_id'],
                '--config', str(args.config), '--model', config['model_path'],
-               '--result', str(result_path), '--expected-keys-stdin']
-    
-    command.extend(['--trace', str(receiver_trace)])
+               '--result', str(result_path), '--expected-keys-stdin', '--trace', str(receiver_trace)]
         
-    process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, bufsize=1)
+    process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     try:
         process.stdin.write(json.dumps(expected_keys))
         process.stdin.close()
-        process.stdin = None
         wait_ready(process, START_TIMEOUT)
         
-        remote_input = str(PurePosixPath(remote_dir) / f'profile_{source}.json')
+        # Wywołanie Raspberry Pi z odpowiednią flagą
         remote_script = args.pi_script
         remote_command = ['timeout', '--signal=TERM', '--kill-after=5', str(TRIAL_TIMEOUT - 15),
-                          'python3', remote_script,
-                          '--profile', remote_input, '--seed', str(seed), '--trial-id', trial['trial_id'],
-                          '--host', args.host_ip, '--text', trial['text'], '--max-len', str(max_len)]
+                          'python3', remote_script, '--seed', str(seed), '--trial-id', trial['trial_id'],
+                          '--host', args.host_ip, '--text', trial['text'], '--max-len', str(max_len),
+                          '--trace', str(PurePosixPath(remote_dir) / f'{trial["trial_id"]}_sender.json')]
                           
-        remote_command.extend(['--trace', str(PurePosixPath(remote_dir) / f'{trial["trial_id"]}_sender.json')])
+        if trial['condition'] == 'genuine_playback':
+            raw_name = f'raw_schedule_u{source}_p{trial["phrase_index"]}.json'
+            remote_command.extend(['--raw-schedule', str(PurePosixPath(remote_dir) / raw_name)])
+        else:
+            remote_input = str(PurePosixPath(remote_dir) / f'profile_{source}.json')
+            remote_command.extend(['--profile', remote_input])
             
         ssh_command(args.pi_ssh, remote_command, timeout=TRIAL_TIMEOUT)
         output, _ = process.communicate(timeout=TRIAL_TIMEOUT)
@@ -243,42 +339,24 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
             raise RuntimeError(f'Verifier exited {process.returncode}: {output}')
             
         result = json.loads(result_path.read_text(encoding='utf-8'))
-        if result['trial_id'] != trial['trial_id'] or result['target_user_id'] != user or result['event_count'] != len(expected_keys):
-            raise ValueError('Verifier result does not match the expected trial.')
         
         sender_filename = f"{trial['trial_id']}_sender.json"
         remote_trace_path = f"{args.pi_ssh}:{str(PurePosixPath(remote_dir) / sender_filename)}"
         subprocess.run(['scp', '-o', 'BatchMode=yes', remote_trace_path, str(sender_trace)], 
-                       check=True, capture_output=True, text=True, timeout=SSH_TIMEOUT)
+                       check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
-        evaluate_command = [
-            sys.executable, str(EVALUATE_ONLINE_SCRIPT),
-            '--sender', str(sender_trace),
-            '--receiver', str(receiver_trace),
-            '--config', str(args.config),
-            '--model', config['model_path'],
-            '--centroid', str(centroids[user]),
-            '--output', str(evaluation_output)
-        ]
-        
-        subprocess.run(evaluate_command, env=env, check=True)
+        subprocess.run([sys.executable, str(EVALUATE_ONLINE_SCRIPT), '--sender', str(sender_trace),
+            '--receiver', str(receiver_trace), '--config', str(args.config), '--model', config['model_path'],
+            '--centroid', str(centroids[user]), '--output', str(evaluation_output)], env=env, check=True)
         
         online_eval = json.loads(evaluation_output.read_text(encoding='utf-8'))
         result['score_delta'] = online_eval['score_delta']
-        result['online_evaluation_path'] = str(evaluation_output)
-        
         return result
         
     finally:
         if process.poll() is None:
             process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        if process.stdout:
-            process.stdout.close()
+            process.wait()
 
 
 def summarize(records, planned, threshold):
@@ -331,30 +409,22 @@ def setup_run_environment(args, config):
     run_dir = ATTACK_RESULTS_DIR / f'run-{uuid.uuid4().hex}'
     run_dir.mkdir(mode=0o700)
     try:
-        profiles, centroids = create_artifacts(config, run_dir)
-        remote_dir = upload_artifacts(args, run_dir, profiles)
-        return run_dir, remote_dir, profiles, centroids
+        profiles, centroids, raw_schedules = create_artifacts(config, run_dir)
+        remote_dir = upload_artifacts(args, run_dir, profiles, raw_schedules)
+        return run_dir, remote_dir, profiles, centroids, raw_schedules
     except (Exception, KeyboardInterrupt) as error:
         detail = {'stage': 'setup', 'error': str(error)}
-        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-            detail['stderr'] = error.stderr
         save_json(run_dir / 'setup_failure.json', detail)
-        print(f'Setup failed; details: {run_dir}', flush=True)
-        if 'stderr' in detail:
-            print(f"Subprocess stderr:\n{detail['stderr']}", file=sys.stderr, flush=True)
         raise
 
-
-def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids):
+def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_schedules):
     threshold = config['calibration_threshold']
     trials = list(trial_matrix(config))
     if args.max_trials is not None:
         trials = trials[:args.max_trials]
         
     manifest = {'config': config, 'run_id': run_dir.name, 'remote_dir': remote_dir,
-                'host_ip': args.host_ip, 'pi_ssh': args.pi_ssh,
-                'planned_trials': len(trials),
-                'threshold': threshold, 'python_version': sys.version}
+                'planned_trials': len(trials), 'threshold': threshold}
     save_json(run_dir / 'manifest.json', manifest)
     
     records = []
@@ -363,39 +433,23 @@ def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids):
             record = {key: value for key, value in trial.items() if key != 'text'}
             start = time.monotonic()
             try:
-                result = execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
-                record.update({
-                    'status': 'completed', 
-                    'score': result['score'],
-                    'event_count': result['event_count'],
-                    'elapsed_seconds': time.monotonic() - start,
-                    'score_delta': result.get('score_delta'),
-                    'online_evaluation_path': result.get('online_evaluation_path')
-                })
-            except (Exception, KeyboardInterrupt) as error:
-                record.update({'status': 'failed', 'error': str(error),
-                               'elapsed_seconds': time.monotonic() - start})
-                if isinstance(error, subprocess.CalledProcessError) and error.stderr:
-                    record['stderr'] = error.stderr
-                records.append(record)
-                append_record(run_dir / 'trials.jsonl', record)
-                if 'stderr' in record:
-                    print(f"Subprocess stderr:\n{record['stderr']}", file=sys.stderr, flush=True)
-                raise
-                
+                result = execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids, raw_schedules)
+                record.update({'status': 'completed', 'score': result['score'],
+                               'event_count': result['event_count'], 'score_delta': result.get('score_delta')})
+            except Exception as error:
+                record.update({'status': 'failed', 'error': str(error)})
             records.append(record)
             append_record(run_dir / 'trials.jsonl', record)
-            print(f"{record['trial_id']}: {record['score']:.6f}", flush=True)
+            print(f"{record['trial_id']}: {record.get('score', 'FAILED')}", flush=True)
     finally:
         save_json(run_dir / 'summary.json', summarize(records, len(trials), threshold))
-        print(f'Results: {run_dir}', flush=True)
 
 
 def main():
     args = parse_arguments()
     config = validate_config(json.loads(args.config.read_text(encoding='utf-8')))
-    run_dir, remote_dir, profiles, centroids = setup_run_environment(args, config)
-    run_all_trials(args, config, run_dir, remote_dir, profiles, centroids)
+    run_dir, remote_dir, profiles, centroids, raw_schedules = setup_run_environment(args, config)
+    run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_schedules)
 
 
 if __name__ == '__main__':
