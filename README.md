@@ -444,6 +444,19 @@ Skrypt po raz kolejny ładuje sieć neuronową 1D-CNN. Przepuszcza przez nią na
 
 Dzięki wynikom ze skryptów `evaluate_offline.py` i `evaluate_online.py`, możliwe staje się przeprowadzenie analizy różnicowej. Porównanie statystyk ataku offline ze statystykami ataku online i pozwala określić, w jakim stopniu fizyka urządzenia USB stanowi naturalną obronę przed *spoofingiem*.
 
+#### Zbiorcza analiza przebiegów HIL
+
+Po zakończeniu przebiegów można wygenerować wykresy i tabele podsumowujące wszystkie katalogi `run-*`:
+
+```powershell
+.\.venv\Scripts\python.exe 3_spoofing_attack\3_diagnostic_and_analitic\analyze_hil_results.py `
+  --results-dir spoofing_results
+```
+
+Skrypt zapisuje wykresy PNG (domyślnie 300 DPI), zagregowane `trials_aggregated.csv` oraz `condition_summary.csv` w `spoofing_results\analysis`. Obejmuje rozkłady podobieństwa kosinusowego z progiem, frakcje akceptacji z 95% przedziałami Wilsona, rozkład `score_delta` i wykres zależności `score_delta` od wyniku końcowego. Gdy katalog zawiera różne fingerprinty modeli, raporty wykresów są generowane osobno dla każdego modelu.
+
+Akceptacja jest liczona tylko wśród zakończonych prób; awarie są raportowane osobno i nie są po cichu uznawane za odrzucenia. `score_delta` to różnica podobieństwa kosinusowego między śladem odebranym i zamierzonym, a nie bezpośrednia miara jittera czasowego USB. Bez fizycznych prób autentycznego użytkownika wykresy nie pozwalają oszacować FRR dla prawowitych użytkowników ani pełnej macierzy konfuzji systemu uwierzytelniającego.
+
 ### Ograniczenia
 #### Brak sprzętowej próby autentycznej
 
