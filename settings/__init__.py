@@ -7,7 +7,7 @@ __all__ = [
     'CODE_ROOT', 'PROJECT_ROOT', 'VERIFICATION_DIR', 'KEYSTROKE_DATA_DIR', 'ATTACK_DIR', 'ATTACK_SETUP_DIR', 'ATTACK_HARDWARE_DIR',
     'ATTACK_PI_SITE_DIR', 'ATTACK_RESULTS_DIR', 'EMBEDDING_DATA_DIR', 'EVALUATION_DATA_PATH',
     'VALIDATION_DATA_PATH', 'BOOTSTRAP_SAMPLES', 'CONFIDENCE_LEVEL',
-    'META_PATH', 'ENCODER_PATH', 'CENTROID_PATH', 'ATTACK_CONFIG_PATH', 'RANDOM_SEED',
+    'META_PATH', 'CENTROID_PATH', 'RANDOM_SEED',
     'MAX_SECTION_LEN', 'MIN_SECTION_KEYSTROKES', 'MIN_SECTIONS', 'TRAIN_USERS', 'EVAL_USERS',
     'EPOCHS', 'KEY_VOCAB_SIZE', 'KEY_EMBEDDING_DIM', 'COSINE_SCALE', 'COSINE_MARGIN', 'BATCH_SIZE',
     'VALIDATION_SECTIONS_PER_USER', 'ENROLLMENT_SIZE', 'EMBEDDING_DIM', 'ENROLL_SIZES_TO_TEST',
@@ -53,9 +53,7 @@ TRAIN_DATA_PATH = _environment_path('TRAIN_DATA_PATH', EMBEDDING_DATA_DIR / 'tra
 VALIDATION_DATA_PATH = _environment_path('VALIDATION_DATA_PATH', EMBEDDING_DATA_DIR / 'eval_val.npz', PROJECT_ROOT)
 EVALUATION_DATA_PATH = _environment_path('EVALUATION_DATA_PATH', EMBEDDING_DATA_DIR / 'eval_test.npz', PROJECT_ROOT)
 META_PATH = _environment_path('META_PATH', EMBEDDING_DATA_DIR / 'meta.joblib', PROJECT_ROOT)
-ENCODER_PATH = _environment_path('ENCODER_PATH', EMBEDDING_DATA_DIR / 'typing_encoder.keras', PROJECT_ROOT)
 CENTROID_PATH = _environment_path('CENTROID_PATH', ATTACK_RESULTS_DIR / 'biometric_centroid_0.npy', PROJECT_ROOT)
-ATTACK_CONFIG_PATH = _environment_path('ATTACK_CONFIG_PATH', ATTACK_DIR / 'attack_config.json', PROJECT_ROOT)
 OVERRIDE_FILE = _environment_path('OVERRIDE_FILE', PROJECT_ROOT / 'sweep_override.json', PROJECT_ROOT)
 REGISTRY_FILE = _environment_path('REGISTRY_FILE', PROJECT_ROOT / 'sweep_registry.json', PROJECT_ROOT)
 MASTER_RESULTS_CSV = _environment_path('MASTER_RESULTS_CSV', PROJECT_ROOT / 'sweep_master_results.csv', PROJECT_ROOT)
@@ -63,12 +61,12 @@ MASTER_RESULTS_CSV = _environment_path('MASTER_RESULTS_CSV', PROJECT_ROOT / 'swe
 # 2. Model and data preparation
 RANDOM_SEED = 42
 
-MAX_SECTION_LEN = 80
+MAX_SECTION_LEN = 100
 MIN_SECTION_KEYSTROKES = 10
 MIN_SECTIONS = 10
 
 TRAIN_USERS = 20_000
-EVAL_USERS = 80
+EVAL_USERS = 400
 
 # Training Hyperparameters
 EPOCHS = 40
@@ -89,8 +87,8 @@ CONFIDENCE_LEVEL = 0.95
 
 
 # 3. Spoofing attack settings
-TARGET_USERS_COUNT = 10
-CALIBRATION_POOL_SIZE = 40
+TARGET_USERS_COUNT = 2
+CALIBRATION_POOL_SIZE = 10
 
 # User Segregation
 CALIBRATION_USERS = list(range(1, CALIBRATION_POOL_SIZE + 1))
@@ -100,12 +98,12 @@ EXCLUDED_USERS = {0, *CALIBRATION_USERS}
 TRIALS_PER_PHRASE = 4
 PHRASES = [
     'the careful researcher reads each sentence and records the timing of every key before the next experiment begins',
-    'a quiet morning provides enough time to compare different writing patterns across several independent trials',
+    # 'a quiet morning provides enough time to compare different writing patterns across several independent trials',
 ]
 
 # Network & Server
 HOST_PORT = 65432
-SOCKET_TIMEOUT = 120
+SOCKET_TIMEOUT = 300
 SSH_TIMEOUT = 30
 
 START_TIMEOUT = 120
@@ -126,7 +124,7 @@ EVALUATE_ONLINE_SCRIPT = _environment_path(
 if OVERRIDE_FILE.exists():
     with OVERRIDE_FILE.open('r', encoding='utf-8') as _f:
         _override = json.load(_f)
-    _allowed = {'MAX_SECTION_LEN', 'MIN_SECTION_KEYSTROKES', 'TRAIN_USERS', 'EPOCHS',
+    _allowed = {'MAX_SECTION_LEN', 'MIN_SECTION_KEYSTROKES', 'TRAIN_USERS', 'EVAL_USERS', 'EPOCHS',
                 'EMBEDDING_DIM', 'COSINE_SCALE', 'COSINE_MARGIN'}
     if not isinstance(_override, dict) or set(_override) - _allowed:
         raise ValueError(f'Invalid sweep override keys in {OVERRIDE_FILE}; allowed: {sorted(_allowed)}.')

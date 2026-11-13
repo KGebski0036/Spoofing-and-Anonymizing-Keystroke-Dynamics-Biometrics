@@ -14,3 +14,7 @@ spoofing_attack/attack_config.json
 sweep_master_results.csv
 sweep_override.json
 sweep_registry.json
+tests
+3_spoofing_attack/attack_results
+2_verification_model/analize_results_4
+2_verification_model/analize_results

@@ -86,6 +86,7 @@ def evaluate_traces(sender_path, receiver_path, config_path, model_path, centroi
     metadata = load_model_metadata(model_path)
     mean, std = scaler(metadata)
     model = tf.keras.models.load_model(model_path)
+    verifier.load_model_metadata(model, config_path, model_path)
     if model_sequence_length(model, metadata) != max_len:
         raise ValueError('Model input length does not match attack configuration.')
     centroid = np.load(centroid_path)

@@ -17,7 +17,7 @@ from shared_logic import experiment_schedule as schedule
 from shared_logic.model_metadata import file_sha256, load_evaluation_data, model_metadata_path
 
 
-def load_data(model_path=ENCODER_PATH):
+def load_data(model_path):
     return load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
 
 
@@ -69,7 +69,7 @@ def make_centroid(raw):
     return center / norm
 
 
-def evaluate(profile_path, text, trials, target_user=None, config_path=None, model_path=ENCODER_PATH):
+def evaluate(profile_path, text, trials, target_user=None, *, config_path, model_path):
     if trials <= 0:
         raise ValueError('Trials must be positive.')
 
@@ -101,7 +101,13 @@ def evaluate(profile_path, text, trials, target_user=None, config_path=None, mod
     unit, raw = embed(model, timing, keys, embedding_dim=embedding_dim)
     center = make_centroid(raw[enrollment])
 
-    attack_config = json.loads(ATTACK_CONFIG_PATH.read_text(encoding='utf-8'))
+    target_config_path = Path(config_path)
+    
+    if not target_config_path.is_file():
+        raise FileNotFoundError(f"Nie znaleziono manifestu ataku offline: {target_config_path}")
+        
+    attack_config = json.loads(target_config_path.read_text(encoding='utf-8'))
+    
     for path, key in (
         (model_path, 'model_sha256'),
         (model_metadata_path(model_path), 'model_metadata_sha256'),
@@ -190,8 +196,8 @@ def parse_arguments():
     parser.add_argument('--text', required=True, help='Phrase to type.')
     parser.add_argument('--trials', type=int, default=20, help='Number of generation attempts.')
     parser.add_argument('--user', type=int, default=None, help='Target user ID (if omitted, extracted from profile).')
-    parser.add_argument('--config', type=Path, help='Path to model configuration JSON.')
-    parser.add_argument('--model', type=Path, default=ENCODER_PATH, help='Path to trained encoder Keras model.')
+    parser.add_argument('--config', type=Path, required=True, help='Path to the attack manifest.')
+    parser.add_argument('--model', type=Path, required=True, help='Path to trained encoder Keras model.')
     parser.add_argument('--output', type=Path, help='Where to save the evaluation results.')
     return parser.parse_args()
 

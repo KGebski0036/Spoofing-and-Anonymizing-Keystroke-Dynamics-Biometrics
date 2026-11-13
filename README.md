@@ -117,8 +117,8 @@ Ustawienia ścieżek w `settings` można nadpisać zmiennymi środowiskowymi o p
 | `KDB_VERIFICATION_DIR`, `KDB_ATTACK_DIR` | Katalogi kodu etapów weryfikacji i ataku. |
 | `KDB_KEYSTROKE_DATA_DIR`, `KDB_EMBEDDING_DATA_DIR` | Katalog danych surowych oraz danych modelu. |
 | `KDB_TRAIN_DATA_PATH`, `KDB_VALIDATION_DATA_PATH`, `KDB_EVALUATION_DATA_PATH` | Pliki zbiorów treningowego, walidacyjnego i testowego. |
-| `KDB_META_PATH`, `KDB_ENCODER_PATH` | Metadane aktualnego zbioru i domyślny encoder. Metadane konkretnego modelu nadal znajdują się obok jego wag. |
-| `KDB_ATTACK_RESULTS_DIR`, `KDB_ATTACK_CONFIG_PATH`, `KDB_CENTROID_PATH` | Wyniki, manifest ataku i domyślny centroid. |
+| `KDB_META_PATH` | Metadane aktualnego zbioru. Metadane konkretnego modelu znajdują się obok jego wag. |
+| `KDB_ATTACK_RESULTS_DIR`, `KDB_CENTROID_PATH` | Wyniki ataku i domyślny centroid. |
 | `KDB_ATTACK_SETUP_DIR`, `KDB_ATTACK_HARDWARE_DIR`, `KDB_ATTACK_PI_SITE_DIR` | Katalogi skryptów ataku. |
 | `KDB_VERIFIER_SCRIPT`, `KDB_CENTROID_SCRIPT`, `KDB_PROFILE_SCRIPT`, `KDB_EVALUATE_ONLINE_SCRIPT` | Jawne ścieżki do skryptów uruchamianych przez orkiestrator. |
 | `KDB_OVERRIDE_FILE`, `KDB_REGISTRY_FILE`, `KDB_MASTER_RESULTS_CSV` | Plik override, rejestr i wyniki sweepu. |
@@ -215,13 +215,15 @@ Model kompilowany jest z optymalizatorem **Adam** (współczynnik uczenia $10^{-
 - `ReduceLROnPlateau`: redukuje współczynnik uczenia o połowę (`factor=0.5`), jeśli przez 2 epoki błąd walidacyjny (`val_loss`) nie ulegnie poprawie, co umożliwia precyzyjne osiągnięcie minimum lokalnego.
 - `EarlyStopping`: przerywa proces uczenia, gdy przez 4 kolejne epoki strata walidacyjna przestaje maleć, przywracając automatycznie zestaw wag z najlepszej epoki (`restore_best_weights=True`).
 
-Po zakończeniu treningu warstwa `CosineClassifier` (wraz z wagami przypisanymi do użytkowników treningowych) jest odrzucana. Na dysku zapisywany jest wyłącznie wyizolowany ekstraktor cech (`typing_encoder.keras`), gotowy do przeprowadzania ewaluacji w zbiorze otwartym oraz integracji z docelowym systemem detekcji i spoofingu.
+Po zakończeniu treningu warstwa `CosineClassifier` (wraz z wagami przypisanymi do użytkowników treningowych) jest odrzucana. Wyizolowany ekstraktor cech jest zapisywany do pliku wskazanego przez `--output`, gotowy do ewaluacji w zbiorze otwartym oraz integracji z systemem detekcji i spoofingu.
 
 ### Ewaluacja w zbiorze otwartym (Open-Set Evaluation) i metryki biometryczne
 
 Ewaluacja modelu realizowana jest przez funkcje `evaluate_open_set` i `evaluate_dataset` na zbiorze osób, które nie brały udziału w fazie uczenia. W zależności od etapu badań procedura korzysta z dwóch niezależnych zbiorów:
 - `eval_val.npz`: podczas automatycznego przeszukiwania przestrzeni hiperparametrów (run_model_sweep.py),
 - `eval_test.npz`: podczas końcowej ewaluacji wybranego modelu z estymacją przedziałów ufności metodą bootstrap.
+
+Domyślnie `EVAL_USERS=400`: 200 różnych osób trafia do walidacji, a pozostałe 200 do testu hold-out. Przygotowanie danych wymaga pełnej liczby kwalifikujących się osób. Dla galerii 200 osób losowy poziom Top-1 wynosi 1/200 (0,5%).
 
 Proces ewaluacji składa się z dwóch etapów: rejestracji profilu (enrollment) oraz prób weryfikacyjnych (probes).
 
@@ -259,14 +261,20 @@ Mechanizm przeszukiwania siatki (Grid Search) oparty na tym skrypcie realizuje n
     - `TRAIN_USERS` (wartości: 5_000, 15_000, 30_000): liczebność puli tożsamości dostępnych podczas fazy trenowania.
     - Parametry warstwy klasyfikacyjnej: `COSINE_SCALE` (15.0, 30.0) oraz `COSINE_MARGIN` (0.1, 0.2), regulujące rygor grupowania wektorów wokół centroidów klas.
 
+Sweep obejmuje 216 konfiguracji. `EVAL_USERS=400` jest częścią konfiguracji i identyfikatora, dzięki czemu nowe wyniki nie są utożsamiane ze starszymi przebiegami. Jeżeli istniejący plik wyników ma niezgodny nagłówek, należy wskazać osobny plik przez `KDB_MASTER_RESULTS_CSV`. Sweep korzysta z domyślnych plików roboczych w `embedding_data`; aby zachować istniejące dane, przed uruchomieniem należy wskazać osobny katalog przez `KDB_EMBEDDING_DATA_DIR`.
+
 - **Izolacja pamięci**: Aby zapobiec fragmentacji i wyciekom pamięci GPU/RAM podczas treningu zastosowano wzorzec process spawning. Skrypt `run_model_sweep.py` za pomocą biblioteki subprocess wywołuje procesy uczące. Po zakończeniu zadania przez każdy podproces pamięć jest systemowo i całkowicie zwalniana.
 
 - **Zapis konfiguracji modelu**: Skrypt przydziela każdemu trenowanemu wariantowi unikalny identyfikator skrótu na podstawie konfiguracji `config_id`. Model zapisywany jest do `encoder_<config_id>.keras`. Tworzony jest też plik opisujący parametry `config_<config_id>.json` zawierający między innymi `MAX_SECTION_LEN` i `EMBEDDING_DIM`.
-- **Scaler przypisany do modelu**: Dla każdego nowo wytrenowanego wariantu zapisywany jest `meta_<config_id>.joblib`, zawierający scaler treningowy, informacje o uczestnikach, długość sekwencji oraz SHA-256 wag. Trening poza sweepem zapisuje `meta_typing_encoder.joblib` obok `typing_encoder.keras`. Te pliki należy przechowywać razem z wagami.
+- **Scaler przypisany do modelu**: Dla każdego nowo wytrenowanego wariantu zapisywany jest `meta_<config_id>.joblib`, zawierający scaler treningowy, informacje o uczestnikach, długość sekwencji oraz SHA-256 wag. Trening poza sweepem zapisuje metadane obok pliku wskazanego przez `--output`, np. `meta_typing_encoder.joblib` obok `typing_encoder.keras`. Te pliki należy przechowywać razem z wagami.
 
 Starsze encodery bez własnych metadanych nie mogą być automatycznie powiązane z obecnym `meta.joblib`: należy przywrócić oryginalny artefakt z treningu w nowym formacie (w tym sumę wag i długość sekwencji) albo wytrenować wariant ponownie. Wznowienie starego sweepu nie odtwarza brakujących metadanych zakończonych konfiguracji. Starsze archiwa danych bez sum kontrolnych w `meta.joblib` wymagają ponownego przygotowania.
 
-Do przygotowania ataku należy wskazać wybrany model przez `prepare_attack.py --model <ścieżka>`. Manifest wiąże go z metadanymi modelu i aktualnym zbiorem testowym. Skrypty HIL sprawdzają sumy kontrolne; dane testowe są przeliczane ze scalera aktualnego zbioru na scaler modelu, z zachowaniem zerowego paddingu. Zbiór musi mieć okno co najmniej tak długie jak model, a jego użytkownicy nie mogą należeć do zbioru treningowego ani walidacyjnego modelu.
+Do przygotowania ataku należy wskazać wybrany model przez `prepare_attack.py --model <ścieżka> --output <manifest>`. Manifest wiąże go z metadanymi modelu i aktualnym zbiorem testowym. Skrypty HIL sprawdzają sumy kontrolne; dane testowe są przeliczane ze scalera aktualnego zbioru na scaler modelu, z zachowaniem zerowego paddingu. Zbiór musi mieć okno co najmniej tak długie jak model, a jego użytkownicy nie mogą należeć do zbioru treningowego ani walidacyjnego modelu.
+
+Nie ma globalnej ścieżki domyślnego modelu ani manifestu (`KDB_ENCODER_PATH` i `KDB_ATTACK_CONFIG_PATH` nie są już używane). Samodzielny trening wymaga `2_train_embedding.py --output <model.keras>`; ewaluacja istniejącego modelu używa `2_train_embedding.py --encoder <model.keras> --split test`. Sweep sam przekazuje ścieżkę wyjściową do podprocesu.
+
+Generator profilu i centroidu wymaga `--model <model.keras>`. Serwer oraz ewaluacja offline i online wymagają zarówno `--model <model.keras>`, jak i `--config <manifest.json>`; ewaluacja online wymaga również śladów i centroidu. Orkiestrator wymaga `--config <manifest.json>` i pobiera model z manifestu, po sprawdzeniu jego sumy kontrolnej. `prepare_attack.py` nie nadpisuje istniejącego manifestu.
 
 Po wczytaniu archiwum `timing` i `keys` są przycinane do długości stałych wejść modelu. Długości wejść `timing` i `keys` oraz zapisane metadane muszą być zgodne; zbyt krótkie dane lub niezgodność powodują błąd przed inferencją.
 - **Zapis danych**: Na podstawie identyfikatora `config_id` generowany jest plik `curves_<config_id>.json` zawierający punkty krzywych ROC, DET i CMC do celu analizy wyników
@@ -286,14 +294,17 @@ Celem tego etapu prac było zaprojektowanie sprzętowego systemu potrafiącego p
 W celu przeprowadzenia ewaluacji skuteczności ataku sprzętowego wytypowano cztery specyficzne warianty modeli o skrajnych parametrach architektonicznych. Takie podejście pozwoliło na weryfikację hipotez dotyczących wpływu zjawisk fizycznych (takich jak narzut czasowy stosu USB i sprzętowy *jitter*) na zjawisko demaskowania ataków.
 
 Wyselekcjonowano następujące warianty modeli testowych:
-1. **Model referencyjny**
-   Wariant sieci, który podczas ewaluacji osiągnął najniższy wskaźnik Equal Error Rate (EER) i najwyższą stabilność. Stanowi on główny punkt odniesienia.
-2. **Model krótkiego okna decyzyjnego (`MAX_SECTION_LEN = 60`)**
-   Model z najmniejszą wymaganą liczbą uderzeń klawiszy w pojedynczej próbce. Z perspektywy wektora ataku jest to model teoretycznie najbardziej podatny, ponieważ krótka transmisja zmniejsza prawdopodobieństwo zgubienia rytmiki przez interfejs `/dev/hidg0`.
-3. **Model długiego okna decyzyjnego (`MAX_SECTION_LEN = 100`)**
-   Model o najdłuższym oknie wejściowym. Pomimo że lokalne pole recepcyjne warstw splotowych pozostaje niezmienne (wynosi 9 kroków dla użytej architektury), sieć agreguje informacje z fizycznie dłuższej sekwencji znaków. Analiza tego wariantu ma na celu sprawdzenie zjawiska kumulacji opóźnień (hardware jitter). Postawiono hipotezę, że przy długich sekwencjach naturalne narzuty czasowe mikroprocesora Raspberry Pi ulegną nałożeniu, tworząc łatwe do wykrycia, nienaturalne anomalie rytmiczne.
-4. **Model wysokiej gęstości (`EMBEDDING_DIM = 64` z niskim `COSINE_MARGIN`)**
-   Wariant cechujący się niewielką pojemnością wektora reprezentacji (64 cechy) oraz mniejszym rygorem separacji klas. Taka architektura wymusza ciaśniejsze upakowanie chmur punktów poszczególnych tożsamości w przestrzeni metrycznej.
+1. **Model referencyjny (`MAX_SECTION_LEN = 100`, `EMBEDDING_DIM = 64`)**
+   Wariant sieci (`1bdc3bf8de73`), który podczas ewaluacji w zbiorze otwartym osiągnął najniższy wskaźnik Equal Error Rate (EER) i najwyższą stabilność generalizacji. Stanowi on główny punkt odniesienia. Z uwagi na maksymalne okno decyzyjne, sprawdzi on od razu zjawisko kumulacji opóźnień (hardware jitter). Hipoteza zakłada, że przy tak długiej sekwencji naturalne narzuty czasowe mikroprocesora Raspberry Pi ulegną nałożeniu, demaskując mechaniczny charakter ataku.
+
+2. **Model krótkiego okna i dużej pojemności (`MAX_SECTION_LEN = 60`, `EMBEDDING_DIM = 256`)**
+   Wariant (`62e0c8041e5a`) stanowiący skrajne architektoniczne przeciwieństwo modelu referencyjnego (zajął 2. miejsce w rankingu offline). Z perspektywy wektora ataku jest to wariant teoretycznie najbardziej podatny na sprzętowy spoofing. Krótka transmisja drastycznie zmniejsza prawdopodobieństwo zgubienia pakietów przez interfejs `/dev/hidg0`, a ogromna pojemność wektora (256 cech) bada podatność na naśladowanie wyuczonych anomalii rytmicznych w słabiej skompresowanej przestrzeni.
+
+3. **Model architektury zrównoważonej (`MAX_SECTION_LEN = 80`, `EMBEDDING_DIM = 128`)**
+   Wariant ("złoty środek", `152c765690ed`), który bada najczęstszy kompromis inżynieryjny. Charakteryzuje się rozmiarem okna zbliżonym do mediany rzeczywistego rozkładu długości zdań oraz umiarkowaną kompresją przestrzeni metrycznej. Wprowadza on punkt odniesienia dla standardowych wdrożeń przemysłowych.
+
+4. **Model izolujący zmienną transmisji sprzętowej (`MAX_SECTION_LEN = 60`, `EMBEDDING_DIM = 64`)**
+   Wariant (np. `ff25632779c2`) zachowujący tę samą, silną kompresję przestrzenną (64D) co model referencyjny, lecz ograniczony do najkrótszego okna (60 zdarzeń). Zestawienie jego wyników fizycznych z wynikami wariantu pierwszego pozwoli na analityczne wyizolowanie wpływu samego czasu przebywania na magistrali USB na ostateczną detekcję anomalii.
 
 ### Ekstrakcja danych i przygotowanie ataku
 
@@ -313,7 +324,7 @@ Wyszukuje empirycznie wartość progu, przy którym różnica między wartościa
 Wyliczone parametry, próg EER oraz wylosowane z bezpiecznej puli ofiary (`TARGET_USERS_COUNT`) zapisywane są w nadrzędnym pliku manifestu, który steruje całym późniejszym procesem.
 
 #### 2. Generowanie wzorca biometrycznego ofiary (`generate_centroid_for_user.py`)
-System uwierzytelniający musi posiadać system rejestracji w wyniku którego uzyska szablon, z którym będzie porównywać dane z USB. Skrypt `generate_centroid_for_user.py` symuluje etap rejestracji (enrollment) w docelowym systemie bezpieczeństwa. Pobiera określoną przez `ENROLLMENT_SIZE` liczbę próbek rejestracyjnych (pochodzących ze zbioru ewaluacyjnego) przypisanych do tożsamości ofiary, przepuszcza je przez wskazaną przez zmienną `ENCODER_PATH` sieć neuronową 1D-CNN i uśrednia uzyskane wektory o `EMBEDDING_DIM` wymiarach do postaci pojedynczego centroidu. Centroid ten podlega **normalizacji L2** i jest zapisywany w postaci pliku binarnego `.npy`
+System uwierzytelniający musi posiadać system rejestracji w wyniku którego uzyska szablon, z którym będzie porównywać dane z USB. Skrypt `generate_centroid_for_user.py` symuluje etap rejestracji (enrollment) w docelowym systemie bezpieczeństwa. Pobiera określoną przez `ENROLLMENT_SIZE` liczbę próbek rejestracyjnych (pochodzących ze zbioru ewaluacyjnego) przypisanych do tożsamości ofiary, przepuszcza je przez sieć neuronową 1D-CNN wskazaną przez `--model` i uśrednia uzyskane wektory o `EMBEDDING_DIM` wymiarach do postaci pojedynczego centroidu. Centroid ten podlega **normalizacji L2** i jest zapisywany w postaci pliku binarnego `.npy`
 
 #### 3. Wyodrębnienie modelu rytmiki do spoofingu sprzętowego (`generate_profile.py`)
 Skrypt realizuje zadanie od strony napastnika. Jego celem jest sprofilowanie ofiary na podstawie podsłuchanych próbek jej pisania.Skrypt na Raspberry Pi operuje w przestrzeni czasu fizycznego dlatego wymaga surowych statystyk klawiaturowych. Skrypt:
@@ -331,13 +342,16 @@ Elementem atakowanym jest skrypt `start_verification_server.py` uruchomiony na k
 Z uwagi na specyfikę ataku sprzętowego, architekturę serwera zaprojektowano z zachowaniem następujących mechanizmów ochronnych i standaryzacyjnych:
 
 - **Asynchroniczne limity czasowe i warunki zakończenia:**
-Oczekiwanie na poprawną transmisję HIL nie opiera się na jednym globalnym limicie czasu, lecz na dwóch rozłącznych, następczych blokadach. Serwer najpierw oczekuje na sprzętowo-sieciowe zakończenie sygnału (`END_TEST` przez TCP z nałożonym timeoutem gniazda). Dopiero po pomyślnym odebraniu tego sygnału program aktywuje 30-sekundowy sprzętowy limit oczekiwania na zamknięcie bufora z klawiatury (funkcja `capture.complete`).
+Po odebraniu `END_TEST` serwer czeka maksymalnie 30 sekund na przechwycenie pełnego okna i zwolnienie wszystkich zarejestrowanych klawiszy. Jeśli pełne okno zostało już przechwycone, oczekiwanie kończy się wcześniej. W trybie orkiestratora niezgodność liczby lub kolejności zdarzeń z oczekiwaną sekwencją powoduje odrzucenie próby; samodzielny serwer bez tej kontroli może ocenić krótszą próbkę z paddingiem.
 
 - **Mapper kodów klawiszy**
 Baza nauki modelu operowała na *Aalto* w której zapisane były identyfikatory klawiszy przeglądarki. Mapper pozwala zmienić standardowe kody klawiszy na odpowiedniki z JavaScript. Dodatkowo dodawany jest offset 1 zgodnie ze wcześniejszą konwencją pustych znaków.
 
+- **Tolerancja na zgubione pakiety (Dropped Keystrokes):**
+W warunkach ataku sprzętowego HIL naturalnym zjawiskiem jest gubienie pojedynczych raportów przez magistralę USB. Z tego powodu po zakończeniu nasłuchu system nie wymusza na buforze posiadania pełnej liczby uderzeń zgodnej z rozmiarem wejścia sieci (`MAX_SECTION_LEN`). Do przeprowadzenia inferencji wystarczy spełnienie logicznego minimum zdefiniowanego przez `MIN_SECTION_KEYSTROKES`. Brakujące zdarzenia w tensorze są bezpiecznie uzupełniane zerowym paddingiem, co pozwala modelowi ocenić skuteczność ataku wyłącznie na bazie fizycznie dostarczonych uderzeń.
+
 - **Restrykcyjna izolacja metryk ewaluacyjnych**
-Skrypt jest wywoływany niezależnie dla każdej pojedynczej próby ataku przez skrypt sterujący. Serwer przyjmuje na wejściu centroid użytkownika (`--centroid`), a następnie oczekuje próbki danych o długości `MAX_SECTION_LEN`. Po zakończeniu transmisji sygnałem `END_TEST` lub po zarejestrowaniu odpowiedniej liczby naciśnięć program oblicza podobieństwo kosinusowe (iloczyn skalarny znormalizowanych wektorów, gdzie wyższa wartość oznacza lepsze dopasowanie) zarejestrowanego rytmu względem centroidu referencyjnego. Wynik zapisywany jest w pliku JSON (`--result`).
+Skrypt wywoływany jest niezależnie dla każdej pojedynczej próby ataku. Serwer przyjmuje na wejściu centroid tożsamości atakowanej (`--centroid`), a następnie oczekuje na wstrzyknięcie profilu napastnika. Wynik weryfikacji kosinusowej, obliczany na znormalizowanych wektorach, wraz ze zliczoną fizycznie liczbą wprowadzonych znaków, zapisywany jest w hermetycznym pliku JSON (`--result`).
 
 ### Orkiestrator ataku HIL i macierz prób
 Orkiestratorem tego etapu testowanie jest skrypt `run_hardware_attack.py`, który w czasie rzeczywistym zarządza zarówno hostem, jak i urządzeniem wstrzykującym.
@@ -345,7 +359,7 @@ Orkiestratorem tego etapu testowanie jest skrypt `run_hardware_attack.py`, któr
 Cykl eksperymentu zarządzany przez kontroler przebiega w trzech fazach:
 
 #### 1. Weryfikacja konfiguracji i generowanie artefaktów
-Skrypt ładuje plik konfiguracji ataku (`ATTACK_CONFIG_PATH`) i weryfikuje jego poprawność. Kontroler upewnia się, że do testu wybrano wyłącznie użytkowników ze zbioru testowego. Następnie skrypt korzysta z mechanizmu **process spawning**, uruchamiając podprocesy wyciągające modele statystyczne oraz centroidy ofiar. Utworzone profile JSON są przesyłane bezpośrednio do Raspberry Pi poprzez standardowe wejście (stdin) po kanale SSH.
+Skrypt ładuje manifest ataku wskazany przez `--config` i weryfikuje jego poprawność. Kontroler upewnia się, że do testu wybrano wyłącznie użytkowników ze zbioru testowego. Następnie skrypt korzysta z mechanizmu **process spawning**, uruchamiając podprocesy wyciągające modele statystyczne oraz centroidy ofiar. Utworzone profile JSON są przesyłane bezpośrednio do Raspberry Pi poprzez standardowe wejście (stdin) po kanale SSH.
 
 #### 2. Macierz prób i wstrzyknięcie fizyczne
 Zaimplementowano generator krzyżowej macierzy prób (ang. *Trial Matrix*). Skrypt wylicza pełną siatkę permutacji: każdy wytypowany profil testowy zostaje poddany wielokrotnym próbom z różnymi ziarnami losowości oraz różnymi frazami testowymi `PHRASES`. 
@@ -383,7 +397,7 @@ Skrypt przyjmuje z orkiestratora precyzyjny limit znaków odpowiadający oknu de
     - Czas przed wywołaniem API systemu (`before_ms`),
     - Czas powrotu ze sterownika jądra (`after_ms`)
 
-Różnica tych wartości wyliczana w czasie ewaluacji online względem odbiorcy stanowi sumaryczny pomiar błędu łącznego (end-to-end). Z uwagi na specyfikę architektury, czas rejestracji zapisu na poziomie Raspberry Pi oraz różnica end-to-end nie pozwalają na analityczne wyizolowanie i wyznaczenie osobnych wartości opóźnień dla samej magistrali USB oraz dla kolejki komunikatów systemu operacyjnego Windows.
+Ponieważ ewaluacja online (`evaluate_online.py`) synchronizuje osie czasu nadawcy i odbiorcy, wyrównując je do momentu pierwszego naciśnięcia klawisza, system mierzy wyłącznie względny błąd czasowy (zniekształcenie rytmiki wewnątrz wpisywanej sekwencji, w tym przesunięcia naciśnięć i błędy czasu przytrzymania). Z uwagi na brak wspólnego zegara sprzętowego nie jest to bezwzględny pomiar latencji end-to-end. Zebrane dane nie pozwalają również na analityczne wyizolowanie opóźnień wprowadzanych przez samą magistralę USB od narzutów kolejki komunikatów systemu operacyjnego Windows.
 
 ### Ocena wyników testu
 
@@ -397,7 +411,7 @@ Aby odizolować wpływ fizycznego kanału transmisji, opracowano skrypt `evaluat
 1. **Zabezpieczenie przed wyciekiem:**
 Algorytm ładuje profil statystyczny użytkownika. W tworzeniu profilu nie użyto części treningowej modelu weryfikacyjnego
 2. **Dynamiczna kalibracja i model referencyjny:**
-Skrypt wylicza próg odcięcia (EER Threshold) na podzbiorze kalibracyjnym, a następnie importuje model głęboki (`ENCODER_PATH`) i funkcje preprocesingu bezpośrednio z paczki `shared_logic`.
+Skrypt wylicza próg odcięcia (EER Threshold) na podzbiorze kalibracyjnym z manifestu `--config`, a następnie używa modelu wskazanego przez `--model` i funkcji preprocesingu z paczki `shared_logic`.
 3. **Generacja:**
 Skrypt generuje wyznaczoną liczbę prób wpisania żądanego hasła przez profil ofiary. Używane są dwa tryby generacji:
     - *Baseline*: model uśrednionych czasów uderzeń z nałożonym syntetycznym szumem Gaussa.
@@ -430,8 +444,14 @@ Skrypt po raz kolejny ładuje sieć neuronową 1D-CNN. Przepuszcza przez nią na
 
 Dzięki wynikom ze skryptów `evaluate_offline.py` i `evaluate_online.py`, możliwe staje się przeprowadzenie analizy różnicowej. Porównanie statystyk ataku offline ze statystykami ataku online i pozwala określić, w jakim stopniu fizyka urządzenia USB stanowi naturalną obronę przed *spoofingiem*.
 
-### Brak sprzętowej próby autentycznej
+### Ograniczenia
+#### Brak sprzętowej próby autentycznej
 
 W architekturze badawczej skuteczność ataku ewaluowana jest względem progu (EER) wyliczonego w sposób sterylny na podstawie wektorów zebranych historycznie przez silnik przeglądarki. W ramach przeprowadzanych testów Hardware-in-the-Loop odstąpiono od przeprowadzenia kontrolnej próby fizycznej, w której to prawowity użytkownik (autentyczny człowiek) wpisywałby hasło na klawiaturze wpiętej przez ten sam fizyczny interfejs przekaźnikowy.
 
 Z tego powodu należy interpretować wyniki różnicowe z dużą ostrożnością. Bez przeprowadzenia sprzętowej próby z udziałem autentycznego użytkownika nie można jednoznacznie stwierdzić, czy fizyczny narzut kanału USB stanowi „naturalną obronę” przed spoofingiem, czy jest to wyłącznie wada środowiska, która w warunkach produkcyjnych równie mocno podniosłaby wskaźnik fałszywych odrzuceń (FRR) prawowitych osób. Stosowanie referencyjnego progu odcięcia wyliczonego offline do oceny transmisji fizycznej może prowadzić do zjawiska przesunięcia progu decyzyjnego (ang. Threshold Drift). Weryfikacja tej hipotezy pozostaje obszarem niezbędnym do dalszych badań.
+
+#### Rozbieżność rozkładu długości sekwencji
+Zbiór danych wykorzystany do budowy i ewaluacji modelu biometrycznego (pochodzący ze zbioru *Aalto University*) charakteryzuje się dużą wariancją rzeczywistej długości wprowadzanych zdań. W wyizolowanym zbiorze testowym mediana wynosiła zaledwie 46 uderzeń, a wymóg 100 uderzeń spełniało w sposób naturalny jedynie około 1% próbek. 
+
+Tymczasem w fazie ataku Hardware-in-the-Loop, aby zasymulować strumień wejściowy napastnika, testowe frazy statystyczne są twardo docinane do limitów architektonicznych badanych wariantów sieci (60, 80, 100 znaków). Prowadzi to do przesunięcia rozkładu długości (Length Distribution Shift) pomiędzy fazą kalibracji progu EER (gdzie model oceniał naturalne, krótsze sekwencje autentyczne) a fazą ewaluacji fizycznej (gdzie model napotyka pełnowymiarowe macierze). Zjawisko to utrudnia bezpośrednie przypisanie ewentualnego spadku skuteczności systemu wyłącznie narzutom fizycznym stosu USB czy systemowemu jitterowi, nakazując ostrożność w interpretacji porównawczej modelu 100-znakowego z modelami o krótszych oknach decyzyjnych.

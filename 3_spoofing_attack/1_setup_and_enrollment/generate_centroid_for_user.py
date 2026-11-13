@@ -18,11 +18,11 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description='Generate an enrollment centroid.')
     parser.add_argument('--user', type=int, default=0)
     parser.add_argument('--output', help='Output path; defaults to biometric_centroid_USER.npy.')
-    parser.add_argument('--model', type=Path, default=ENCODER_PATH)
+    parser.add_argument('--model', type=Path, required=True)
     return parser.parse_args()
 
 
-def load_dataset(model_path=ENCODER_PATH):
+def load_dataset(model_path):
     timing, keys, users, _, _ = load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
 
     if keys.shape != timing.shape[:2]:
@@ -43,7 +43,7 @@ def extract_user_sections(timing, keys, users, target_user):
     return timing[user_rows], keys[user_rows]
 
 
-def compute_embeddings(timing_sections, key_sections, model_path=ENCODER_PATH):
+def compute_embeddings(timing_sections, key_sections, model_path):
     model = tf.keras.models.load_model(model_path)
     embeddings = model.predict(
         {

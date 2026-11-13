@@ -74,15 +74,16 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
             configuration = {'MAX_SECTION_LEN': 60}
             config_id = sweep.hash_config(configuration)
 
-            def produce_artifacts(path):
+            def produce_artifacts(path, *arguments):
                 if path.name == '2_train_embedding.py':
-                    (data_dir / 'typing_encoder.keras').write_bytes(b'model')
-                    (data_dir / 'meta_typing_encoder.joblib').write_bytes(b'metadata')
-                    (data_dir / 'open_set_results.json').write_text('[]', encoding='utf-8')
+                    self.assertEqual(arguments[0], '--output')
+                    model_path = Path(arguments[1])
+                    model_path.write_bytes(b'model')
+                    model_metadata_path(model_path).write_bytes(b'metadata')
+                    (data_dir / 'open_set_results.json').write_text('[{"top1": 1.0}]', encoding='utf-8')
 
             with patch.object(sweep, 'VERIFICATION_DIR', root / '2_verification_model'), \
                  patch.object(sweep, 'EMBEDDING_DATA_DIR', data_dir), \
-                 patch.object(sweep, 'ENCODER_PATH', data_dir / 'typing_encoder.keras'), \
                  patch.object(sweep, 'OVERRIDE_FILE', root / 'override.json'), \
                  patch.object(sweep, 'REGISTRY_FILE', root / 'registry.json'), \
                  patch.object(sweep, 'MASTER_RESULTS_CSV', root / 'results.csv'), \
@@ -124,12 +125,11 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
                 tf.keras.layers.Concatenate()([timing, embedding])
             )
             encoder = tf.keras.Model([timing, keys], output)
-            args = type('Args', (), {'split': 'val', 'encoder': None})()
+            args = type('Args', (), {'split': 'val', 'encoder': None, 'output': model_path})()
             with patch.object(train, 'META_PATH', source_path), \
                  patch.object(train, 'EMBEDDING_DATA_DIR', root), \
                  patch.object(train, 'TRAIN_DATA_PATH', train_path), \
                  patch.object(train, 'VALIDATION_DATA_PATH', val_path), \
-                 patch.object(train, 'ENCODER_PATH', model_path), \
                  patch.object(train, 'parse_args', return_value=args), \
                  patch.object(train, 'load_evaluation_set', return_value={}), \
                  patch.object(train, 'load_train_data', return_value={'timing': np.zeros((1, 60, 3))}), \
@@ -149,6 +149,7 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
         centroid = module('attack_centroid_test', '3_spoofing_attack/1_setup_and_enrollment/generate_centroid_for_user.py')
         server = module('attack_server_test', '3_spoofing_attack/2_hardware_attack/start_verification_server.py')
         offline = module('attack_offline_test', '3_spoofing_attack/3_diagnostic_and_analitic/evaluate_offline.py')
+        online = module('attack_online_test', '3_spoofing_attack/3_diagnostic_and_analitic/evaluate_online.py')
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -194,8 +195,7 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
                  patch.object(centroid, 'META_PATH', source_path), \
                  patch.object(centroid, 'EVALUATION_DATA_PATH', data_path), \
                  patch.object(offline, 'META_PATH', source_path), \
-                 patch.object(offline, 'EVALUATION_DATA_PATH', data_path), \
-                 patch.object(offline, 'ATTACK_CONFIG_PATH', config_path):
+                 patch.object(offline, 'EVALUATION_DATA_PATH', data_path):
                 config = prepare.build_config(path=data_path, model_path=model_path)
                 self.assertEqual(len(config['calibration_user_ids']), 15)
                 self.assertEqual(config['max_section_len'], 60)
@@ -213,9 +213,19 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
                 np.testing.assert_array_equal(mean, [1, 2, 3])
                 np.testing.assert_array_equal(std, [2, 2, 2])
                 self.assertEqual((dim, length), (5, 60))
-                result = offline.evaluate(profile_path, 'a' * 70, 1, model_path=model_path)
+                result = offline.evaluate(profile_path, 'a' * 70, 1, config_path=config_path, model_path=model_path)
                 self.assertEqual(set(result['synthetic']), {'baseline', 'empirical'})
                 self.assertTrue(np.isfinite(result['calibration_threshold']))
+                trace_events = [
+                    {'key': 66, 'press_ms': i * 200, 'release_ms': i * 200 + 80}
+                    for i in range(10)
+                ]
+                sender_path, receiver_path = root / 'sender.json', root / 'receiver.json'
+                sender_path.write_text(json.dumps({'trial_id': 'trial', 'events': trace_events}), encoding='utf-8')
+                receiver_path.write_text(json.dumps({'trial_id': 'trial', 'events': trace_events, 'score': 0}), encoding='utf-8')
+                config_path.write_text(json.dumps({**config, 'model_sha256': 'wrong'}), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'Model does not match the attack manifest'):
+                    online.evaluate_traces(sender_path, receiver_path, config_path, model_path, centroid_path)
                 metadata = joblib.load(model_metadata_path(model_path))
                 metadata['sequence_length'] = 80
                 joblib.dump(metadata, model_metadata_path(model_path))

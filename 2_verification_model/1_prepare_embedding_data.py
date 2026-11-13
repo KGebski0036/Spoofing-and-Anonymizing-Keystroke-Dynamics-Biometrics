@@ -49,10 +49,15 @@ def read_sections(path):
 
 def collect_users(paths, wanted, min_sections):
     users = []
+    seen = set()
     for index, path in enumerate(paths, start=1):
+        user_id = participant_id(path)
+        if user_id in seen:
+            continue
         sections = read_sections(path)
         if len(sections) >= min_sections:
-            users.append((participant_id(path), sections))
+            seen.add(user_id)
+            users.append((user_id, sections))
             if len(users) == wanted:
                 break
         if index % 1000 == 0:
@@ -92,11 +97,15 @@ def main():
     rng = random.Random(RANDOM_SEED)
 
     print('1. Selecting random evaluation participants')
+    if EVAL_USERS < 4:
+        raise ValueError('At least four evaluation participants are required for the validation/test split.')
     evaluation_pool = all_files[:]
     rng.shuffle(evaluation_pool)
-    eval_users = collect_users(evaluation_pool, EVAL_USERS, MIN_SECTIONS)
-    if len(eval_users) < 4:
-        raise ValueError('At least four evaluation participants are required for the validation/test split.')
+    eval_min_sections = max(MIN_SECTIONS, max(ENROLL_SIZES_TO_TEST) + 1)
+    eval_users = collect_users(evaluation_pool, EVAL_USERS, eval_min_sections)
+    if len(eval_users) != EVAL_USERS:
+        raise ValueError(f'Expected {EVAL_USERS} distinct evaluation participants with at least '
+                         f'{eval_min_sections} sections; found {len(eval_users)}.')
     split_at = len(eval_users) // 2
     val_users, test_users = eval_users[:split_at], eval_users[split_at:]
     print(f'   Validation participants: {len(val_users)}, hold-out test participants: {len(test_users)}')

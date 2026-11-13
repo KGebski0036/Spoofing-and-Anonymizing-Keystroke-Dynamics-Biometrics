@@ -132,18 +132,23 @@ def capture_events(conn, listener_factory, max_section_len=MAX_SECTION_LEN, capt
             receive_exact(conn, b'END_TEST')
         except socket.timeout:
             raise TimeoutError("Timeout no END_TEST signal received.")
-        if not capture.complete.wait(timeout=capture_timeout):
-            raise TimeoutError(
-                f"Timeout sprzętowy klawiatury: Zarejestrowano tylko {capture.accepted}/{max_section_len} uderzeń."
-            )
-        listener.stop()
+        
+        capture.complete.wait(timeout=capture_timeout)
+        
+        if listener.running:
+            listener.stop()
         listener.join()
+        
     if capture.pressed:
-        end_timestamp = time.perf_counter()
-        print(f"WARNING: {len(capture.pressed)} captured keys were not released. Auto-closing them.")
-        for identity, (press, mapped_key) in capture.pressed.items():
-            capture.events.append((press, end_timestamp, mapped_key))
-        capture.pressed.clear()
+        raise ValueError(
+            f"Incomplete capture: {len(capture.pressed)} keys have no release event."
+        )
+        
+    if len(capture.events) < MIN_SECTION_KEYSTROKES:
+        raise ValueError(
+            f"Section too short (captured {len(capture.events)}, min. {MIN_SECTION_KEYSTROKES})."
+        )
+        
     return capture.events
 
 
@@ -153,8 +158,8 @@ def parse_arguments():
     parser.add_argument('--trial-id', help='Identifier matching the sender trial.')
     parser.add_argument('--user', type=int, default=0)
     parser.add_argument('--centroid', type=Path, default=CENTROID_PATH)
-    parser.add_argument('--config', type=Path, help='Path to model configuration JSON.')
-    parser.add_argument('--model', type=Path, default=ENCODER_PATH, help='Path to trained encoder Keras model.')
+    parser.add_argument('--config', type=Path, required=True, help='Path to the attack manifest.')
+    parser.add_argument('--model', type=Path, required=True, help='Path to trained encoder Keras model.')
     parser.add_argument('--result', type=Path, help='Write a private per-trial result.')
     parser.add_argument('--expected-keys-stdin', action='store_true',
                         help='Read expected dataset key IDs as JSON from standard input.')
@@ -167,22 +172,16 @@ def parse_arguments():
         raise FileExistsError(f'Result already exists: {args.result}')
     return parser, args
 
-def load_model_metadata(model, config_path=None, model_path=ENCODER_PATH):
-    config = {}
-    
-    if config_path and Path(config_path).is_file():
-        with open(config_path, 'r', encoding='utf-8') as f:
-            config = json.load(f)
-        if 'model_sha256' in config:
-            if config['model_sha256'] != file_sha256(model_path):
-                raise ValueError('Model does not match the attack manifest.')
-            if config['model_metadata_sha256'] != file_sha256(model_metadata_path(model_path)):
-                raise ValueError('Model metadata does not match the attack manifest.')
-    else:
-        candidate = Path(model_path).parent / Path(model_path).name.replace('encoder_', 'config_').replace('.keras', '.json')
-        if candidate.is_file():
-            with open(candidate, 'r', encoding='utf-8') as f:
-                config = json.load(f)
+def load_model_metadata(model, config_path, model_path):
+    path_obj = Path(config_path)
+    if not path_obj.is_file():
+        raise FileNotFoundError(f"File not found: {path_obj}")
+    with path_obj.open('r', encoding='utf-8') as f:
+        config = json.load(f)
+    if config['model_sha256'] != file_sha256(model_path):
+        raise ValueError('Model does not match the attack manifest.')
+    if config['model_metadata_sha256'] != file_sha256(model_metadata_path(model_path)):
+        raise ValueError('Model metadata does not match the attack manifest.')
 
     embedding_dim = int(model.output_shape[-1])
     
@@ -219,7 +218,7 @@ def load_model_metadata(model, config_path=None, model_path=ENCODER_PATH):
 
     return embedding_dim, max_section_len
 
-def load_verifier(centroid_path, config_path=None, model_path=ENCODER_PATH):
+def load_verifier(centroid_path, config_path, model_path):
     meta = load_scaler_metadata(model_path)
     mean, std = scaler(meta)
     model = tf.keras.models.load_model(model_path)

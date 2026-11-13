@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 NAMES = (
     'CODE_ROOT', 'PROJECT_ROOT', 'VERIFICATION_DIR', 'KEYSTROKE_DATA_DIR',
     'EMBEDDING_DATA_DIR', 'TRAIN_DATA_PATH', 'VALIDATION_DATA_PATH',
-    'EVALUATION_DATA_PATH', 'META_PATH', 'ENCODER_PATH', 'ATTACK_RESULTS_DIR',
-    'ATTACK_CONFIG_PATH', 'OVERRIDE_FILE', 'REGISTRY_FILE', 'MASTER_RESULTS_CSV',
-    'VERIFIER_SCRIPT', 'HID_PATH', 'MAX_SECTION_LEN',
+    'EVALUATION_DATA_PATH', 'META_PATH', 'ATTACK_RESULTS_DIR',
+    'OVERRIDE_FILE', 'REGISTRY_FILE', 'MASTER_RESULTS_CSV',
+    'VERIFIER_SCRIPT', 'HID_PATH', 'MAX_SECTION_LEN', 'EVAL_USERS',
 )
 PROBE = (
     'import json,sys; sys.path.insert(0,sys.argv[1]); import settings; '
@@ -39,14 +39,14 @@ class SettingsPathTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         values = json.loads(result.stdout)
         self.assertEqual(values['PROJECT_ROOT'], str(ROOT))
-        self.assertEqual(values['ENCODER_PATH'], str(ROOT / '2_verification_model' / 'embedding_data' / 'typing_encoder.keras'))
+        self.assertEqual(values['META_PATH'], str(ROOT / '2_verification_model' / 'embedding_data' / 'meta.joblib'))
+        self.assertEqual(values['EVAL_USERS'], '400')
 
     def test_environment_paths_propagate_to_nested_subprocess(self):
         env = self.env.copy()
         env.update({
             'KDB_PROJECT_ROOT': str(self.root),
             'KDB_EMBEDDING_DATA_DIR': 'custom data',
-            'KDB_ENCODER_PATH': r'models\chosen.keras' if os.name == 'nt' else 'models/chosen.keras',
             'KDB_META_PATH': str(self.root / 'other meta.joblib'),
         })
         first = self.probe(ROOT, env)
@@ -58,7 +58,6 @@ class SettingsPathTests(unittest.TestCase):
         self.assertEqual(values['CODE_ROOT'], str(ROOT))
         self.assertEqual(values['EMBEDDING_DATA_DIR'], str(self.root / 'custom data'))
         self.assertEqual(values['TRAIN_DATA_PATH'], str(self.root / 'custom data' / 'train.npz'))
-        self.assertEqual(values['ENCODER_PATH'], str(self.root / 'models' / 'chosen.keras'))
         self.assertEqual(values['META_PATH'], str(self.root / 'other meta.joblib'))
 
         nested_code = (
@@ -73,6 +72,22 @@ class SettingsPathTests(unittest.TestCase):
         )
         self.assertEqual(nested.returncode, 0, nested.stderr)
         self.assertEqual(json.loads(nested.stdout), values)
+
+    def test_evaluation_override_propagates(self):
+        env = self.env.copy()
+        env['KDB_PROJECT_ROOT'] = str(self.root)
+        (self.root / 'sweep_override.json').write_text(json.dumps({'EVAL_USERS': 400}), encoding='utf-8')
+        first = self.probe(ROOT, env)
+        second = self.probe(self.root, env)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        values = json.loads(first.stdout)
+        self.assertEqual(values, json.loads(second.stdout))
+        self.assertEqual(values['EMBEDDING_DATA_DIR'], str(self.root / '2_verification_model' / 'embedding_data'))
+        self.assertEqual(values['OVERRIDE_FILE'], str(self.root / 'sweep_override.json'))
+        self.assertEqual(values['REGISTRY_FILE'], str(self.root / 'sweep_registry.json'))
+        self.assertEqual(values['MASTER_RESULTS_CSV'], str(self.root / 'sweep_master_results.csv'))
+        self.assertEqual(values['EVAL_USERS'], '400')
 
     def test_orchestrator_passes_environment_to_child_from_another_directory(self):
         env = self.env.copy()

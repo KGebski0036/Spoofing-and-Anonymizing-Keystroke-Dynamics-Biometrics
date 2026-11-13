@@ -54,7 +54,7 @@ def find_eer_threshold(model_path, data_path, calibration_users, enroll_size):
     
     return min(errors, key=lambda x: x[0])[1]
 
-def build_config(path=EVALUATION_DATA_PATH, model_path=ENCODER_PATH):
+def build_config(path=EVALUATION_DATA_PATH, *, model_path):
     with np.load(path) as data:
         users, counts = np.unique(data['user'], return_counts=True)
    
@@ -106,12 +106,13 @@ def build_config(path=EVALUATION_DATA_PATH, model_path=ENCODER_PATH):
 
 def main():
     parser = argparse.ArgumentParser(description='Prepare a model-specific attack configuration.')
-    parser.add_argument('--model', type=Path, default=ENCODER_PATH)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True, help='Path for the new attack manifest.')
     args = parser.parse_args()
     config = build_config(model_path=args.model)
-    with ATTACK_CONFIG_PATH.open('x', encoding='utf-8') as file:
+    with args.output.open('x', encoding='utf-8') as file:
         json.dump(config, file, indent=2)
-    print(f'Saved {len(config["target_user_ids"])} users and {len(PHRASES)} phrases to {ATTACK_CONFIG_PATH}')
+    print(f'Saved {len(config["target_user_ids"])} users and {len(PHRASES)} phrases to {args.output}')
 
 
 if __name__ == '__main__':

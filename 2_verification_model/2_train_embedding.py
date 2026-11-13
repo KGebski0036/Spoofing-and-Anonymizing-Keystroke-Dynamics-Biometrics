@@ -308,7 +308,13 @@ def parse_args():
                         help='Evaluation users; use test only for the final report.')
     parser.add_argument('--encoder', type=Path, default=None,
                         help='Evaluate this saved encoder instead of training a new one.')
-    return parser.parse_args()
+    parser.add_argument('--output', type=Path, help='Path to save the newly trained encoder.')
+    args = parser.parse_args()
+    if args.encoder is None and args.output is None:
+        parser.error('--output is required when training a new encoder.')
+    if args.encoder is not None and args.output is not None:
+        parser.error('--output cannot be used with --encoder.')
+    return args
 
 
 def prepare_data_for_encoder(encoder_path):
@@ -342,11 +348,11 @@ def main():
         evaluation_sets = load_evaluation_set(args.split, train_data['timing'].shape[1])
         rng = np.random.default_rng(RANDOM_SEED)
         encoder, training_info = train_encoder(train_data, rng)
-        encoder.save(ENCODER_PATH)
-        meta['model_sha256'] = file_sha256(ENCODER_PATH)
+        encoder.save(args.output)
+        meta['model_sha256'] = file_sha256(args.output)
         meta['sequence_length'] = int(encoder.input_shape[0][1])
-        joblib.dump(meta, model_metadata_path(ENCODER_PATH))
-        print(f"Encoder saved to '{ENCODER_PATH}'.")
+        joblib.dump(meta, model_metadata_path(args.output))
+        print(f"Encoder saved to '{args.output}'.")
     else:
         original_meta = load_model_metadata(args.encoder)
         encoder = tf.keras.models.load_model(args.encoder)

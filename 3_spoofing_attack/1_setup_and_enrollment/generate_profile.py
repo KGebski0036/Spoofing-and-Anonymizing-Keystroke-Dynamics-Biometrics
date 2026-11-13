@@ -11,7 +11,7 @@ from settings import *
 from shared_logic.model_metadata import file_sha256, load_evaluation_data, model_metadata_path
 
 
-def load_data(model_path=ENCODER_PATH):
+def load_data(model_path):
     timing, keys, users, mean, std = load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
     
     if users.shape != (len(timing),) or mean.shape != (3,) or std.shape != (3,):
@@ -25,7 +25,9 @@ def load_data(model_path=ENCODER_PATH):
 
 
 def save_json(path, value):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    
     descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
         json.dump(value, file, indent=2, allow_nan=False)
@@ -38,7 +40,7 @@ def enrollment_rows(users, user):
     return rows[:ENROLLMENT_SIZE], rows[ENROLLMENT_SIZE:]
 
 
-def build_profile(user, model_path=ENCODER_PATH):
+def build_profile(user, model_path):
     timing, keys, users, mean, std = load_data(model_path)
     enrolled, _ = enrollment_rows(users, user)
     
@@ -86,7 +88,7 @@ def main():
     parser = argparse.ArgumentParser(description='Extract hardware spoofing profile from dataset.')
     parser.add_argument('--output', type=Path, required=True, help='Path to save the generated JSON profile.')
     parser.add_argument('--user', type=int, default=0, help='Target user ID to profile.')
-    parser.add_argument('--model', type=Path, default=ENCODER_PATH)
+    parser.add_argument('--model', type=Path, required=True)
     args = parser.parse_args()
 
     save_json(args.output, build_profile(args.user, args.model))

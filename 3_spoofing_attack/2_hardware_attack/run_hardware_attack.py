@@ -105,26 +105,44 @@ def wait_ready(process, timeout):
 
 def trial_matrix(config):
     users = config['target_user_ids']
-    for index, user in enumerate(users):
-        source = users[(index + 1) % len(users)]
+    
+    for target_user in users:
         for phrase_index, text in enumerate(config['phrases']):
             for seed in config['trial_seeds']:
-                # Dodano trzeci warunek: 'dumb_bot' mapowany na syntetyczny profil 'bot'
-                for condition, source_user in (
-                    ('target_profile', user), 
-                    ('other_user', source), 
-                    ('dumb_bot', 'bot')
-                ):
+                
+                yield {
+                    'trial_id': f'target_profile-u{target_user}-p{phrase_index}-s{seed}',
+                    'condition': 'target_profile', 
+                    'target_user': target_user, 
+                    'source_user': target_user,
+                    'phrase_index': phrase_index, 
+                    'seed': seed, 
+                    'text': text
+                }
+                
+                yield {
+                    'trial_id': f'dumb_bot-u{target_user}-p{phrase_index}-s{seed}',
+                    'condition': 'dumb_bot', 
+                    'target_user': target_user, 
+                    'source_user': 'bot',
+                    'phrase_index': phrase_index, 
+                    'seed': seed, 
+                    'text': text
+                }
+
+                for source_user in users:
+                    if source_user == target_user:
+                        continue 
+                        
                     yield {
-                        'trial_id': f'{condition}-u{user}-p{phrase_index}-s{seed}',
-                        'condition': condition, 
-                        'target_user': user, 
+                        'trial_id': f'other_user-u{target_user}-src{source_user}-p{phrase_index}-s{seed}',
+                        'condition': 'other_user', 
+                        'target_user': target_user, 
                         'source_user': source_user,
                         'phrase_index': phrase_index, 
                         'seed': seed, 
                         'text': text
                     }
-
 
 def create_artifacts(config, run_dir):
     profiles, centroids = {}, {}
@@ -132,9 +150,9 @@ def create_artifacts(config, run_dir):
     bot_profile = {
         'user_id': -1, 
         'enrollment_rows': [],
-        'mu_hold': math.log1p(100), 
+        'mu_hold': float(math.log1p(100)), 
         'sigma_hold': 0.0,
-        'mu_flight': math.log1p(100), 
+        'mu_flight': float(math.log1p(100 + 500)), 
         'sigma_flight': 0.0,
         'holds': [100.0], 
         'flights': [100.0], 
@@ -196,7 +214,7 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
     
     command = [sys.executable, '-u', str(VERIFIER_SCRIPT), '--user', str(user),
                '--centroid', str(centroids[user]), '--trial-id', trial['trial_id'],
-               '--config', str(ATTACK_CONFIG_PATH), '--model', config['model_path'],
+               '--config', str(args.config), '--model', config['model_path'],
                '--result', str(result_path), '--expected-keys-stdin']
     
     command.extend(['--trace', str(receiver_trace)])
@@ -210,7 +228,7 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
         wait_ready(process, START_TIMEOUT)
         
         remote_input = str(PurePosixPath(remote_dir) / f'profile_{source}.json')
-        remote_script = str(PurePosixPath(args.pi_repo) / 'raspberry_site' / 'send_usb_keystrokes.py')
+        remote_script = args.pi_script
         remote_command = ['timeout', '--signal=TERM', '--kill-after=5', str(TRIAL_TIMEOUT - 15),
                           'python3', remote_script,
                           '--profile', remote_input, '--seed', str(seed), '--trial-id', trial['trial_id'],
@@ -231,13 +249,13 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids)
         sender_filename = f"{trial['trial_id']}_sender.json"
         remote_trace_path = f"{args.pi_ssh}:{str(PurePosixPath(remote_dir) / sender_filename)}"
         subprocess.run(['scp', '-o', 'BatchMode=yes', remote_trace_path, str(sender_trace)], 
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       check=True, capture_output=True, text=True, timeout=SSH_TIMEOUT)
         
         evaluate_command = [
             sys.executable, str(EVALUATE_ONLINE_SCRIPT),
             '--sender', str(sender_trace),
             '--receiver', str(receiver_trace),
-            '--config', str(ATTACK_CONFIG_PATH),
+            '--config', str(args.config),
             '--model', config['model_path'],
             '--centroid', str(centroids[user]),
             '--output', str(evaluation_output)
@@ -285,16 +303,18 @@ def append_record(path, record):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description='Run online Raspberry Pi verification trials from Windows.')
+    parser.add_argument('--config', type=Path, required=True, help='Path to the attack manifest.')
     parser.add_argument('--pi-ssh', required=True, help='Preconfigured SSH user and hostname.')
-    parser.add_argument('--pi-repo', required=True, help='Absolute Raspberry Pi repository path.')
+    parser.add_argument('--pi-script', required=True, help='Absolute POSIX path to send_usb_keystrokes.py on the Pi.')
     parser.add_argument('--pi-data-dir', help='Private Pi directory (default: spoofing-private beside the Pi repository).')
     parser.add_argument('--host-ip', required=True, help='Windows IPv4 address reachable from the Pi.')
     parser.add_argument('--max-trials', type=int, help='Run only the first N trials for a pilot.')
     args = parser.parse_args()
     
     if args.pi_data_dir is None:
-        args.pi_data_dir = str(PurePosixPath(args.pi_repo).parent / 'spoofing-private')
-    if not PurePosixPath(args.pi_repo).is_absolute() or not PurePosixPath(args.pi_data_dir).is_absolute():
+        repo_root = PurePosixPath(args.pi_script).parent.parent.parent
+        args.pi_data_dir = str(repo_root.parent / 'spoofing-private')
+    if not PurePosixPath(args.pi_script).is_absolute() or not PurePosixPath(args.pi_data_dir).is_absolute():
         parser.error('Pi paths must be absolute POSIX paths.')
     if args.max_trials is not None and args.max_trials <= 0:
         parser.error('--max-trials must be positive.')
@@ -373,7 +393,7 @@ def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids):
 
 def main():
     args = parse_arguments()
-    config = validate_config(json.loads(ATTACK_CONFIG_PATH.read_text(encoding='utf-8')))
+    config = validate_config(json.loads(args.config.read_text(encoding='utf-8')))
     run_dir, remote_dir, profiles, centroids = setup_run_environment(args, config)
     run_all_trials(args, config, run_dir, remote_dir, profiles, centroids)
 
