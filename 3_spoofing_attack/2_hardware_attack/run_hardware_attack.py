@@ -78,7 +78,6 @@ def validate_config(config):
 
 def extract_raw_schedule(user_index, required_length, phrase_idx=0):
     meta = joblib.load(META_PATH)
-    
     aalto_id = meta['test_user_ids'][user_index]
     
     path = KEYSTROKE_DATA_DIR / f"{aalto_id}_keystrokes.txt"
@@ -117,14 +116,23 @@ def extract_raw_schedule(user_index, required_length, phrase_idx=0):
                     section_events.pop()
             elif code in (16, 20): # Ignoruj SHIFT i CAPS_LOCK
                 continue
-            elif letter.isalpha() or letter.isdigit() or letter == ' ':
-                typed_string.append(letter.lower())
+            # Akceptujemy tylko pojedyncze znaki, omijając nazwy klawiszy (np. "Insert", "Enter")
+            elif len(letter) == 1 and (letter.isalpha() or letter.isdigit() or letter == ' '):
+                char = letter.lower()
+                typed_string.append(char)
                 
-                # Dodajemy bezpieczny "czas na wzięcie oddechu" między sklejanymi zdaniami (400 ms)
+                # Zamiast ufać kodom JS z bazy (które psują np. numpad), wyliczamy je sztywno pod model
+                if char == ' ':
+                    target_code = 33
+                elif char.isdigit():
+                    target_code = ord(char) + 1
+                else:
+                    target_code = ord(char.upper()) + 1
+                
                 offset = last_release_time + 400.0 if valid_events else 0.0
                 
                 section_events.append({
-                    'key': code + 1 if letter != ' ' else 33,
+                    'key': target_code,
                     'press_ms': float(row['PRESS_TIME'] - start_time) + offset,
                     'release_ms': float(row['RELEASE_TIME'] - start_time) + offset
                 })
@@ -136,7 +144,7 @@ def extract_raw_schedule(user_index, required_length, phrase_idx=0):
         if len(valid_events) >= required_length:
             return valid_events[:required_length]
             
-    raise ValueError(f"Użytkownik u{user_id} nie ma wystarczająco dużo znaków do sklejania {required_length} zdarzeń.")
+    raise ValueError(f"Użytkownik u{aalto_id} nie ma wystarczająco dużo znaków do sklejania {required_length} zdarzeń.")
 
 
 def ssh_command(host, command, timeout=SSH_TIMEOUT, input_data=None):
@@ -423,13 +431,14 @@ def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_s
     if args.max_trials is not None:
         trials = trials[:args.max_trials]
         
+    total_trials = len(trials)
     manifest = {'config': config, 'run_id': run_dir.name, 'remote_dir': remote_dir,
-                'planned_trials': len(trials), 'threshold': threshold}
+                'planned_trials': total_trials, 'threshold': threshold}
     save_json(run_dir / 'manifest.json', manifest)
     
     records = []
     try:
-        for trial in trials:
+        for index, trial in enumerate(trials, start=1):
             record = {key: value for key, value in trial.items() if key != 'text'}
             start = time.monotonic()
             try:
@@ -440,7 +449,10 @@ def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_s
                 record.update({'status': 'failed', 'error': str(error)})
             records.append(record)
             append_record(run_dir / 'trials.jsonl', record)
-            print(f"{record['trial_id']}: {record.get('score', 'FAILED')}", flush=True)
+            
+            percent = (index / total_trials) * 100
+            score_display = f"{record['score']:.6f}" if 'score' in record else "FAILED"
+            print(f"\n[{index}/{total_trials} | {percent:.1f}%] {record['trial_id']}: {score_display}", flush=True)
     finally:
         save_json(run_dir / 'summary.json', summarize(records, len(trials), threshold))
 

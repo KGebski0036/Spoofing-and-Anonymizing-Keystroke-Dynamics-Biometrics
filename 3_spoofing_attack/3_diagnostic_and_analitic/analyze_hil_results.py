@@ -257,7 +257,7 @@ def plot_acceptance_rates(data, output_dir, stem, dpi):
         if row.completed:
             axis.errorbar(
                 position, row.fraction,
-                yerr=[[row.fraction - row.low], [row.high - row.fraction]],
+                yerr=[[max(0.0, row.fraction - row.low)], [max(0.0, row.high - row.fraction)]],
                 fmt='none', ecolor='#222222', capsize=4, linewidth=1.2,
             )
             axis.text(position, min(1.03, row.high + 0.035),

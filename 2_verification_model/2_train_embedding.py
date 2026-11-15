@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import joblib
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
 from sklearn.metrics import auc, roc_curve
 from tensorflow.keras import Model

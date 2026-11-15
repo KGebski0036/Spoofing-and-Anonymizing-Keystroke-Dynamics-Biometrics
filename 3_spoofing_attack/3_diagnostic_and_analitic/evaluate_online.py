@@ -165,7 +165,7 @@ def main():
     
     if args.output:
         save_json(args.output, result)
-        print(f'Online trace evaluation saved to {args.output}')
+        # print(f'Online trace evaluation saved to {args.output}')
     else:
         print(json.dumps(result, indent=2, allow_nan=False))
 
