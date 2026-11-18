@@ -15,7 +15,7 @@ from settings import *
 
 from shared_logic import experiment_schedule as schedule
 from shared_logic.model_metadata import file_sha256, load_evaluation_data, model_metadata_path
-
+from shared_logic.template_protection import protect_embedding
 
 def load_data(model_path):
     return load_evaluation_data(EVALUATION_DATA_PATH, META_PATH, model_path)
@@ -69,7 +69,7 @@ def make_centroid(raw):
     return center / norm
 
 
-def evaluate(profile_path, text, trials, target_user=None, *, config_path, model_path):
+def evaluate(profile_path, text, trials, target_user=None, *, config_path, model_path, salt=None):
     if trials <= 0:
         raise ValueError('Trials must be positive.')
 
@@ -99,7 +99,7 @@ def evaluate(profile_path, text, trials, target_user=None, *, config_path, model
         raise ValueError('Evaluation data length does not match model configuration.')
 
     unit, raw = embed(model, timing, keys, embedding_dim=embedding_dim)
-    center = make_centroid(raw[enrollment])
+    center = protect_embedding(make_centroid(raw[enrollment]), salt)
 
     target_config_path = Path(config_path)
     
@@ -147,9 +147,9 @@ def evaluate(profile_path, text, trials, target_user=None, *, config_path, model
     errors = [(abs(np.mean(impostor >= t) - np.mean(genuine < t)), float(t)) for t in thresholds]
     threshold = min(errors)[1]
 
-    target_genuine = unit[target_probe] @ center
+    target_genuine = protect_embedding(unit[target_probe], salt) @ center
     impostor_rows = np.concatenate([enrollment_rows(users, user)[1] for user in test_users])
-    target_impostor = unit[impostor_rows] @ center
+    target_impostor = protect_embedding(unit[impostor_rows], salt) @ center
 
     modes = {}
     for mode in ('baseline', 'empirical'):
@@ -164,7 +164,8 @@ def evaluate(profile_path, text, trials, target_user=None, *, config_path, model
                 x, k = verifier.prepare_input(tuples, mean, std)
 
             vector, _ = embed(model, x, k, embedding_dim=embedding_dim)
-            values.append(float(vector[0] @ center))
+            protected = protect_embedding(vector[0], salt)
+            values.append(float(protected @ center))
 
         modes[mode] = {
             **summary(values),
@@ -199,6 +200,8 @@ def parse_arguments():
     parser.add_argument('--config', type=Path, required=True, help='Path to the attack manifest.')
     parser.add_argument('--model', type=Path, required=True, help='Path to trained encoder Keras model.')
     parser.add_argument('--output', type=Path, help='Where to save the evaluation results.')
+    parser.add_argument('--salt', type=str, default=None,
+                        help='Optional per-user secret salt for orthogonal template protection.')
     return parser.parse_args()
 
 
@@ -211,6 +214,7 @@ def main():
         target_user=args.user,
         config_path=args.config,
         model_path=args.model,
+        salt=args.salt,
     )
 
     if args.output:

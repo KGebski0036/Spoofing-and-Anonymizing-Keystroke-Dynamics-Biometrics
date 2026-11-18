@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 import math
+import secrets
 from pathlib import PurePosixPath, Path
 import joblib
 
@@ -229,7 +230,7 @@ def trial_matrix(config):
                     }
 
 def create_artifacts(config, run_dir):
-    profiles, centroids, raw_schedules = {}, {}, {}
+    profiles, centroids, raw_schedules, salts = {}, {}, {}, {}
     
     bot_profile = {
         'user_id': -1, 
@@ -262,9 +263,13 @@ def create_artifacts(config, run_dir):
             if profiles[user].get(key) != config[key]:
                 raise ValueError(f'Profile artifact mismatch for user {user}: {key}.')
             
+        salt = secrets.token_hex(32)
+        salts[user] = salt
+
         centroid_path = run_dir / f'centroid_{user}.npy'
         subprocess.run([sys.executable, str(CENTROID_SCRIPT), '--user', str(user),
-                        '--model', config['model_path'], '--output', str(centroid_path)],
+                        '--model', config['model_path'], '--output', str(centroid_path),
+                        '--salt', salt],
                        env=env, check=True, timeout=START_TIMEOUT)
                         
         if not centroid_path.is_file():
@@ -283,7 +288,8 @@ def create_artifacts(config, run_dir):
             except ValueError as e:
                 print(f"[!] {e}")
                 
-    return profiles, centroids, raw_schedules
+    save_json(run_dir / 'user_salts.json', {str(u): s for u, s in salts.items()})
+    return profiles, centroids, raw_schedules, salts
 
 
 def upload_artifacts(args, run_dir, profiles, raw_schedules):
@@ -296,8 +302,9 @@ def upload_artifacts(args, run_dir, profiles, raw_schedules):
     return remote_dir
 
 
-def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids, raw_schedules):
+def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids, raw_schedules, salts):
     user, source, seed = trial['target_user'], trial['source_user'], trial['seed']
+    user_salt = salts[user]
     max_len = config['max_section_len']
     
     # Przechwytywanie prawidłowej sekwencji kluczy
@@ -318,7 +325,8 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids,
     command = [sys.executable, '-u', str(VERIFIER_SCRIPT), '--user', str(user),
                '--centroid', str(centroids[user]), '--trial-id', trial['trial_id'],
                '--config', str(args.config), '--model', config['model_path'],
-               '--result', str(result_path), '--expected-keys-stdin', '--trace', str(receiver_trace)]
+               '--result', str(result_path), '--expected-keys-stdin', '--trace', str(receiver_trace),
+               '--salt', user_salt]
         
     process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     try:
@@ -355,7 +363,8 @@ def execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids,
         
         subprocess.run([sys.executable, str(EVALUATE_ONLINE_SCRIPT), '--sender', str(sender_trace),
             '--receiver', str(receiver_trace), '--config', str(args.config), '--model', config['model_path'],
-            '--centroid', str(centroids[user]), '--output', str(evaluation_output)], env=env, check=True)
+            '--centroid', str(centroids[user]), '--salt', user_salt, '--output', str(evaluation_output)],
+            env=env, check=True)
         
         online_eval = json.loads(evaluation_output.read_text(encoding='utf-8'))
         result['score_delta'] = online_eval['score_delta']
@@ -417,15 +426,15 @@ def setup_run_environment(args, config):
     run_dir = ATTACK_RESULTS_DIR / f'run-{uuid.uuid4().hex}'
     run_dir.mkdir(mode=0o700)
     try:
-        profiles, centroids, raw_schedules = create_artifacts(config, run_dir)
+        profiles, centroids, raw_schedules, salts = create_artifacts(config, run_dir)
         remote_dir = upload_artifacts(args, run_dir, profiles, raw_schedules)
-        return run_dir, remote_dir, profiles, centroids, raw_schedules
+        return run_dir, remote_dir, profiles, centroids, raw_schedules, salts
     except (Exception, KeyboardInterrupt) as error:
         detail = {'stage': 'setup', 'error': str(error)}
         save_json(run_dir / 'setup_failure.json', detail)
         raise
 
-def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_schedules):
+def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_schedules, salts):
     threshold = config['calibration_threshold']
     trials = list(trial_matrix(config))
     if args.max_trials is not None:
@@ -442,7 +451,7 @@ def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_s
             record = {key: value for key, value in trial.items() if key != 'text'}
             start = time.monotonic()
             try:
-                result = execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids, raw_schedules)
+                result = execute_trial(args, config, run_dir, remote_dir, trial, profiles, centroids, raw_schedules, salts)
                 record.update({'status': 'completed', 'score': result['score'],
                                'event_count': result['event_count'], 'score_delta': result.get('score_delta')})
             except Exception as error:
@@ -460,8 +469,8 @@ def run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_s
 def main():
     args = parse_arguments()
     config = validate_config(json.loads(args.config.read_text(encoding='utf-8')))
-    run_dir, remote_dir, profiles, centroids, raw_schedules = setup_run_environment(args, config)
-    run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_schedules)
+    run_dir, remote_dir, profiles, centroids, raw_schedules, salts = setup_run_environment(args, config)
+    run_all_trials(args, config, run_dir, remote_dir, profiles, centroids, raw_schedules, salts)
 
 
 if __name__ == '__main__':

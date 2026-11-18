@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
 from shared_logic import MaskedPooling
 from shared_logic.model_metadata import load_evaluation_data
+from shared_logic.template_protection import protect_embedding
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 import tensorflow as tf
@@ -19,6 +20,8 @@ def parse_arguments():
     parser.add_argument('--user', type=int, default=0)
     parser.add_argument('--output', help='Output path; defaults to biometric_centroid_USER.npy.')
     parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--salt', type=str, default=None,
+                        help='Optional per-user secret salt for orthogonal template protection.')
     return parser.parse_args()
 
 
@@ -85,6 +88,7 @@ def main():
     user_timing, user_keys = extract_user_sections(timing, keys, users, args.user)
     embeddings = compute_embeddings(user_timing, user_keys, args.model)
     centroid = calculate_centroid(embeddings)
+    centroid = protect_embedding(centroid, args.salt)
     
     save_centroid(centroid, args.user, args.output)
 

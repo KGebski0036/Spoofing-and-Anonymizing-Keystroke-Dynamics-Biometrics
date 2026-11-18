@@ -14,6 +14,7 @@ import tensorflow as tf
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from shared_logic import MaskedPooling, timing_features
 from shared_logic.model_metadata import file_sha256, load_model_metadata as load_scaler_metadata, model_metadata_path, model_sequence_length, scaler
+from shared_logic.template_protection import protect_embedding
 
 from settings import *
 
@@ -163,6 +164,8 @@ def parse_arguments():
     parser.add_argument('--result', type=Path, help='Write a private per-trial result.')
     parser.add_argument('--expected-keys-stdin', action='store_true',
                         help='Read expected dataset key IDs as JSON from standard input.')
+    parser.add_argument('--salt', type=str, default=None,
+                        help='Optional per-user secret salt matching the enrolled centroid.')
     args = parser.parse_args()
     if (args.trace or args.result) and not args.trial_id:
         parser.error('--trace and --result require --trial-id')
@@ -249,7 +252,8 @@ def capture_typing_events(max_section_len=MAX_SECTION_LEN):
             return capture_events(conn, keyboard.Listener, max_section_len=max_section_len)
 
 
-def score_typing_events(events, expected_keys, mean, std, model, centroid, max_section_len=MAX_SECTION_LEN):
+def score_typing_events(events, expected_keys, mean, std, model, centroid,
+                        max_section_len=MAX_SECTION_LEN, salt=None):
     timing, keys = prepare_input(events, mean, std, max_section_len=max_section_len)
     count = int(np.count_nonzero(keys[0]))
     if expected_keys is not None and keys[0, :count].tolist() != expected_keys:
@@ -258,7 +262,8 @@ def score_typing_events(events, expected_keys, mean, std, model, centroid, max_s
     norm = np.linalg.norm(embedding)
     if not np.isfinite(norm) or norm == 0:
         raise ValueError("The probe embedding cannot be L2-normalized.")
-    similarity = np.dot(embedding / norm, centroid)
+    protected = protect_embedding(embedding / norm, salt)
+    similarity = np.dot(protected, centroid)
     if not np.isfinite(similarity):
         raise ValueError("Similarity is not finite; check the centroid and model.")
     return similarity, count
@@ -306,7 +311,8 @@ def main():
 
     events = capture_typing_events(max_section_len=max_section_len)
     similarity, count = score_typing_events(
-        events, expected_keys, mean, std, model, centroid, max_section_len=max_section_len
+        events, expected_keys, mean, std, model, centroid,
+        max_section_len=max_section_len, salt=args.salt,
     )
     write_trial_outputs(args, events, similarity, count)
     print("SIMILARITY_SCORE:", similarity)

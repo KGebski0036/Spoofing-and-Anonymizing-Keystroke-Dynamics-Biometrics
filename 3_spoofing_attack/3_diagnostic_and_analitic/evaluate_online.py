@@ -12,7 +12,7 @@ import tensorflow as tf
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from settings import *
 from shared_logic.model_metadata import load_model_metadata, model_sequence_length, scaler
-
+from shared_logic.template_protection import protect_embedding
 
 def verifier_module():
     spec = importlib.util.spec_from_file_location('experiment_verifier', VERIFIER_SCRIPT)
@@ -59,7 +59,7 @@ def embed(model, timing, keys, embedding_dim=None):
     return result / norms[:, None], result
 
 
-def evaluate_traces(sender_path, receiver_path, config_path, model_path, centroid_path):
+def evaluate_traces(sender_path, receiver_path, config_path, model_path, centroid_path, salt=None):
     sender = json.loads(sender_path.read_text(encoding='utf-8'))
     receiver = json.loads(receiver_path.read_text(encoding='utf-8'))
     config = json.loads(config_path.read_text(encoding='utf-8'))
@@ -101,7 +101,8 @@ def evaluate_traces(sender_path, receiver_path, config_path, model_path, centroi
             x, k = verifier.prepare_input(tuples, mean, std)
             
         vector, _ = embed(model, x, k, embedding_dim=embedding_dim)
-        scores.append(float(vector[0] @ centroid))
+        protected = protect_embedding(vector[0], salt)
+        scores.append(float(protected @ centroid))
         
     if not np.isclose(scores[1], receiver['score'], atol=1e-5):
         raise ValueError('Receiver trace score does not match the current model and capture.')
@@ -152,15 +153,18 @@ def parse_arguments():
     parser.add_argument('--model', type=Path, required=True, help='Path to the specific Keras model used in trial.')
     parser.add_argument('--centroid', type=Path, required=True, help='Path to the target user centroid.')
     parser.add_argument('--output', type=Path, help='Where to save the detailed comparison report.')
+    parser.add_argument('--salt', type=str, default=None,
+                        help='Optional per-user secret salt matching the target centroid.')
     return parser.parse_args()
 
 def main():
     args = parse_arguments()
     result = evaluate_traces(
-        args.sender, args.receiver, 
-        config_path=args.config, 
-        model_path=args.model, 
-        centroid_path=args.centroid
+        args.sender, args.receiver,
+        config_path=args.config,
+        model_path=args.model,
+        centroid_path=args.centroid,
+        salt=args.salt,
     )
     
     if args.output:
