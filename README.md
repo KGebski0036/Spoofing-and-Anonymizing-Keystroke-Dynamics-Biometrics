@@ -468,3 +468,51 @@ Z tego powodu należy interpretować wyniki różnicowe z dużą ostrożnością
 Zbiór danych wykorzystany do budowy i ewaluacji modelu biometrycznego (pochodzący ze zbioru *Aalto University*) charakteryzuje się dużą wariancją rzeczywistej długości wprowadzanych zdań. W wyizolowanym zbiorze testowym mediana wynosiła zaledwie 46 uderzeń, a wymóg 100 uderzeń spełniało w sposób naturalny jedynie około 1% próbek. 
 
 Tymczasem w fazie ataku Hardware-in-the-Loop, aby zasymulować strumień wejściowy napastnika, testowe frazy statystyczne są twardo docinane do limitów architektonicznych badanych wariantów sieci (60, 80, 100 znaków). Prowadzi to do przesunięcia rozkładu długości (Length Distribution Shift) pomiędzy fazą kalibracji progu EER (gdzie model oceniał naturalne, krótsze sekwencje autentyczne) a fazą ewaluacji fizycznej (gdzie model napotyka pełnowymiarowe macierze). Zjawisko to utrudnia bezpośrednie przypisanie ewentualnego spadku skuteczności systemu wyłącznie narzutom fizycznym stosu USB czy systemowemu jitterowi, nakazując ostrożność w interpretacji porównawczej modelu 100-znakowego z modelami o krótszych oknach decyzyjnych.
+
+#### System obrony
+Komendy wykonane dla ESP32-D0WD-V3
+
+```bash
+sudo apt update && sudo apt install -y esptool
+esptool --port /dev/ttyUSB0 chip_id
+
+curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+sudo mv bin/arduino-cli /usr/local/bin/
+
+arduino-cli version # weryfikacja instalacji arduino-cli
+
+arduino-cli config init
+arduino-cli config add board_manager.additional_urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+arduino-cli core update-index
+arduino-cli core install esp32:esp32
+
+arduino-cli core list # weryfikacja instalacji esp32:esp32
+
+mkdir -p ~/puf_sketch
+cat << 'EOF' > ~/puf_sketch/puf_sketch.ino
+#include <Arduino.h>
+
+RTC_NOINIT_ATTR uint8_t puf_sram[128];
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  Serial.print("PUF_DATA:");
+  for (int i = 0; i < 128; i++) {
+    if (puf_sram[i] < 16) Serial.print("0");
+    Serial.print(puf_sram[i], HEX);
+  }
+  Serial.println();
+}
+
+void loop() {
+  delay(1000);
+}
+EOF
+
+arduino-cli compile --fqbn esp32:esp32:esp32 ~/puf_sketch
+arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32 ~/puf_sketch
+
+sudo apt update && sudo apt install -y python3-serial
+```
