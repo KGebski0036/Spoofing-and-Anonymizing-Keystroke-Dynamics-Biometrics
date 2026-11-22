@@ -33,7 +33,7 @@ from settings import *
 # ==============================================================================
 # STAŁE KONFIGURACYJNE ETAPU 3 (HitM)
 # ==============================================================================
-DEFAULT_DEVICE_REGISTRY = PROJECT_ROOT / '4_puf' / 'device_registry.json'
+DEFAULT_DEVICE_REGISTRY = DEVICE_REGISTRY_PATH
 
 SPECIAL_KEYS = {
     'backspace': 8, 'tab': 9, 'enter': 13,
@@ -54,6 +54,19 @@ PUNCTUATION_KEYS = {
     ']': 221, '}': 221, "'": 222, '"': 222,
 }
 SHIFTED_DIGITS = ')!@#$%^&*('
+
+
+def resolve_trace_path(trace_path: Path | None) -> Path | None:
+    """
+    Dla prostych nazw względnych (np. 'live_trace_01.json', parent == Path('.'))
+    kieruje zapis do PUF_RESULTS_DIR. Ścieżki absolutne i wielosegmentowe pozostawia bez zmian.
+    """
+    if trace_path is None:
+        return None
+    trace_path = Path(trace_path)
+    if not trace_path.is_absolute() and trace_path.parent == Path('.'):
+        return PUF_RESULTS_DIR / trace_path.name
+    return trace_path
 
 
 def dataset_key(key):
@@ -264,6 +277,8 @@ def parse_arguments():
         parser.error('Weryfikacja wymaga podania --config oraz --model.')
     if (args.trace or args.result) and not args.trial_id:
         parser.error('--trace and --result require --trial-id')
+
+    args.trace = resolve_trace_path(args.trace)
     if args.trace and args.trace.exists():
         raise FileExistsError(f'Trace already exists: {args.trace}')
     if args.result and args.result.exists():
@@ -370,6 +385,8 @@ def score_typing_events(events, expected_keys, mean, std, model, centroid,
 
 
 def write_private_json(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
         json.dump(payload, file, indent=2, allow_nan=False)

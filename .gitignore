@@ -20,3 +20,6 @@ tests/*
 !tests/test_hil_analysis.py
 3_spoofing_attack/attack_results
 2_verification_model/analize_results*
+3_spoofing_attack/attack_results/run-*/
+4_puf/live_traces/
+4_puf/device_registry.json

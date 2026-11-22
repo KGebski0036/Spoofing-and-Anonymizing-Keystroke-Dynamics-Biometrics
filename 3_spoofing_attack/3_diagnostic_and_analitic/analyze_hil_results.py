@@ -31,9 +31,69 @@ CONDITION_LABELS_LEGEND = {
     'other_user': 'Inny użytkownik (zero-effort)',
     'dumb_bot': 'Prosty bot (stałe opóźnienie)',
 }
+HITM_GENUINE_RE = re.compile(r'^genuine_playback_hitm_(\d+)ms$')
+HITM_MASKED_ATTACK_RE = re.compile(r'^target_profile_masked_(\d+)ms$')
+
 REQUIRED_TRIAL_FIELDS = {'trial_id', 'condition', 'status'}
 VALID_STATUSES = {'completed', 'failed'}
-SCORE_COLUMNS = ('score', 'score_delta')
+SCORE_COLUMNS = ('score', 'score_delta', 'masked_score')
+
+
+def is_valid_condition(condition: str) -> bool:
+    return (
+        condition in CONDITION_ORDER
+        or bool(HITM_GENUINE_RE.match(condition))
+        or bool(HITM_MASKED_ATTACK_RE.match(condition))
+    )
+
+
+def condition_sort_key(condition: str) -> tuple[int, int, str]:
+    if condition == 'genuine_playback':
+        return (0, 0, condition)
+    match = HITM_GENUINE_RE.match(condition)
+    if match:
+        return (1, int(match.group(1)), condition)
+    if condition == 'target_profile':
+        return (2, 0, condition)
+    match = HITM_MASKED_ATTACK_RE.match(condition)
+    if match:
+        return (3, int(match.group(1)), condition)
+    if condition == 'other_user':
+        return (4, 0, condition)
+    if condition == 'dumb_bot':
+        return (5, 0, condition)
+    return (99, 0, condition)
+
+
+def ordered_conditions(present_conditions, include_base_missing: bool = False) -> list[str]:
+    names = set(present_conditions)
+    if include_base_missing:
+        names.update(CONDITION_ORDER)
+    return sorted(names, key=condition_sort_key)
+
+
+def condition_axis_label(condition: str) -> str:
+    if condition in CONDITION_LABELS_AXIS:
+        return CONDITION_LABELS_AXIS[condition]
+    match = HITM_GENUINE_RE.match(condition)
+    if match:
+        return f'Odtworzenie HitM\n(δ={match.group(1)} ms, odmask.)'
+    match = HITM_MASKED_ATTACK_RE.match(condition)
+    if match:
+        return f'Profil zamask.\n(δ={match.group(1)} ms, bez PUF)'
+    return condition
+
+
+def condition_legend_label(condition: str) -> str:
+    if condition in CONDITION_LABELS_LEGEND:
+        return CONDITION_LABELS_LEGEND[condition]
+    match = HITM_GENUINE_RE.match(condition)
+    if match:
+        return f'Odtworzenie HitM (δ={match.group(1)} ms, odmask.)'
+    match = HITM_MASKED_ATTACK_RE.match(condition)
+    if match:
+        return f'Profil zamaskowany (δ={match.group(1)} ms, bez PUF)'
+    return condition
 
 
 def pl_float(value, decimals=3):
@@ -81,7 +141,7 @@ def _model_id(manifest):
 
 
 def load_results(results_dir):
-    """Load and validate all run-* trials, attaching each run's threshold."""
+    """Load and validate all run-* trials (Etap 2 & Etap 3), attaching each run's threshold."""
     root = Path(results_dir)
     if not root.is_dir():
         raise NotADirectoryError(f'Results directory does not exist: {root}')
@@ -121,7 +181,7 @@ def load_results(results_dir):
                     )
                 condition = trial['condition']
                 status = trial['status']
-                if condition not in CONDITION_ORDER:
+                if not is_valid_condition(condition):
                     raise ValueError(
                         f'Unknown condition {condition!r} in {trials_path}:{line_number}.'
                     )
@@ -144,6 +204,28 @@ def load_results(results_dir):
                         np.nan if value is None else
                         _finite_number(value, f'{column} in {trials_path}:{line_number}')
                     )
+
+                stats = record.get('hitm_unmask_stats')
+                if isinstance(stats, dict):
+                    record['hitm_mean_mask_ms'] = (
+                        np.nan if stats.get('mean_mask_ms') is None
+                        else _finite_number(stats['mean_mask_ms'], f'mean_mask_ms in {trials_path}:{line_number}')
+                    )
+                    record['hitm_p95_mask_ms'] = (
+                        np.nan if stats.get('p95_mask_ms') is None
+                        else _finite_number(stats['p95_mask_ms'], f'p95_mask_ms in {trials_path}:{line_number}')
+                    )
+                    record['hitm_max_mask_ms'] = (
+                        np.nan if stats.get('max_mask_ms') is None
+                        else _finite_number(stats['max_mask_ms'], f'max_mask_ms in {trials_path}:{line_number}')
+                    )
+                    record['hitm_clamped_inversions'] = int(stats.get('clamped_inversions', 0))
+                else:
+                    record['hitm_mean_mask_ms'] = np.nan
+                    record['hitm_p95_mask_ms'] = np.nan
+                    record['hitm_max_mask_ms'] = np.nan
+                    record['hitm_clamped_inversions'] = np.nan
+
                 records.append(record)
 
     if not records:
@@ -152,6 +234,11 @@ def load_results(results_dir):
     data['accepted'] = (
         data['status'].eq('completed')
         & data['score'].ge(data['threshold'])
+    )
+    data['masked_accepted'] = (
+        data['status'].eq('completed')
+        & data['masked_score'].notna()
+        & data['masked_score'].ge(data['threshold'])
     )
     return data
 
@@ -171,11 +258,22 @@ def wilson_interval(successes, trials, z=1.959963984540054):
 
 def summarize_results(data):
     rows = []
-    for (model_id, condition), group in data.groupby(['model_id', 'condition'], sort=False):
+    grouped = list(data.groupby(['model_id', 'condition'], sort=False))
+    grouped.sort(key=lambda item: (item[0][0], condition_sort_key(item[0][1])))
+
+    for (model_id, condition), group in grouped:
         completed = group[group['status'].eq('completed')]
         successes = int(completed['accepted'].sum())
         total = len(completed)
         low, high = wilson_interval(successes, total)
+
+        masked_valid = completed.dropna(subset=['masked_score']) if 'masked_score' in completed else pd.DataFrame()
+        masked_total = len(masked_valid)
+        masked_successes = int(masked_valid['masked_accepted'].sum()) if masked_total else 0
+
+        mean_mask_series = completed['hitm_mean_mask_ms'].dropna() if 'hitm_mean_mask_ms' in completed else pd.Series(dtype=float)
+        inversions_series = completed['hitm_clamped_inversions'].dropna() if 'hitm_clamped_inversions' in completed else pd.Series(dtype=float)
+
         rows.append({
             'model_id': model_id,
             'condition': condition,
@@ -188,6 +286,10 @@ def summarize_results(data):
             'acceptance_ci_high': high,
             'score_median': completed['score'].median(),
             'score_delta_median': completed['score_delta'].median(),
+            'masked_score_median': masked_valid['masked_score'].median() if masked_total else np.nan,
+            'masked_acceptance_fraction': masked_successes / masked_total if masked_total else np.nan,
+            'mean_mask_ms_median': mean_mask_series.median() if len(mean_mask_series) else np.nan,
+            'clamped_inversions_total': int(inversions_series.sum()) if len(inversions_series) else np.nan,
             'threshold_min': group['threshold'].min(),
             'threshold_median': group['threshold'].median(),
             'threshold_max': group['threshold'].max(),
@@ -202,14 +304,24 @@ def _save_figure(fig, output_dir, stem, dpi):
 
 def _threshold_annotation(axis, data):
     thresholds = data['threshold'].dropna()
-    median = float(thresholds.median())
+    threshold_val = float(thresholds.median())
     low, high = float(thresholds.min()), float(thresholds.max())
-    axis.axhline(median, color='#222222', linestyle='--', linewidth=1.5,
-                 label=f'Próg decyzyjny EER ({pl_float(median, 3)})')
+    axis.axhline(
+        threshold_val,
+        color='#222222',
+        linestyle='--',
+        linewidth=1.5,
+        label=f'Próg decyzyjny EER ({pl_float(threshold_val, 3)})',
+    )
     if high > low:
-        axis.axhspan(low, high, color='#555555', alpha=0.10,
-                     label=f'Zakres progów ({pl_float(low, 3)}–{pl_float(high, 3)})')
-    return median
+        axis.axhspan(
+            low,
+            high,
+            color='#555555',
+            alpha=0.10,
+            label=f'Zakres progów EER ({pl_float(low, 3)}–{pl_float(high, 3)})',
+        )
+    return threshold_val
 
 
 def plot_score_distributions(data, output_dir, stem, dpi, max_points=350):
@@ -217,16 +329,18 @@ def plot_score_distributions(data, output_dir, stem, dpi, max_points=350):
     if completed.empty:
         return
     plot_data = completed.copy()
-    plot_data['condition_label'] = plot_data['condition'].map(CONDITION_LABELS_AXIS)
-    order = [CONDITION_LABELS_AXIS[name] for name in CONDITION_ORDER if name in set(plot_data['condition'])]
+    conds = ordered_conditions(plot_data['condition'].unique(), include_base_missing=False)
+    plot_data['condition_label'] = plot_data['condition'].map(condition_axis_label)
+    order = [condition_axis_label(name) for name in conds]
 
     sampled = pd.concat([
         group.sample(n=min(len(group), max_points), random_state=42)
         for _, group in plot_data.groupby('condition', sort=False)
     ])
-    sampled['condition_label'] = sampled['condition'].map(CONDITION_LABELS_AXIS)
+    sampled['condition_label'] = sampled['condition'].map(condition_axis_label)
 
-    fig, axis = plt.subplots(figsize=(9, 5.4))
+    fig_width = max(9.0, 1.55 * len(order))
+    fig, axis = plt.subplots(figsize=(fig_width, 5.6))
     palette = dict(zip(order, sns.color_palette('colorblind', n_colors=len(order))))
     sns.violinplot(
         data=plot_data, x='condition_label', y='score', order=order,
@@ -242,12 +356,14 @@ def plot_score_distributions(data, output_dir, stem, dpi, max_points=350):
     )
     sns.swarmplot(
         data=sampled, x='condition_label', y='score', order=order,
-        color='#252525', size=2.2, alpha=0.45, ax=axis,
+        color='#252525', size=2.0, alpha=0.42, ax=axis,
     )
     _threshold_annotation(axis, plot_data)
-    axis.set_xlabel('Wariant ataku')
+    axis.set_xlabel('Wariant eksperymentu')
     axis.set_ylabel('Podobieństwo kosinusowe')
     axis.yaxis.set_major_formatter(pl_float_formatter(1))
+    if len(order) > 5:
+        axis.tick_params(axis='x', rotation=22)
     axis.legend(frameon=True, loc='upper right')
     axis.grid(axis='y', alpha=0.25)
     fig.tight_layout()
@@ -256,15 +372,16 @@ def plot_score_distributions(data, output_dir, stem, dpi, max_points=350):
 
 def plot_acceptance_rates(data, output_dir, stem, dpi):
     completed = data[data['status'].eq('completed')]
+    conds = ordered_conditions(data['condition'].unique(), include_base_missing=True)
     rows = []
-    for condition in CONDITION_ORDER:
+    for condition in conds:
         group = completed[completed['condition'].eq(condition)]
         count = len(group)
         accepted = int(group['accepted'].sum())
         low, high = wilson_interval(accepted, count)
         rows.append({
             'condition': condition,
-            'label': CONDITION_LABELS_AXIS[condition],
+            'label': condition_axis_label(condition),
             'fraction': accepted / count if count else np.nan,
             'low': low,
             'high': high,
@@ -272,7 +389,8 @@ def plot_acceptance_rates(data, output_dir, stem, dpi):
             'completed': count,
         })
     summary = pd.DataFrame(rows)
-    fig, axis = plt.subplots(figsize=(8.5, 5.0))
+    fig_width = max(8.5, 1.5 * len(summary))
+    fig, axis = plt.subplots(figsize=(fig_width, 5.2))
     palette = dict(zip(summary['label'], sns.color_palette('colorblind', n_colors=len(summary))))
     sns.barplot(
         data=summary.dropna(subset=['fraction']),
@@ -286,14 +404,18 @@ def plot_acceptance_rates(data, output_dir, stem, dpi):
                 yerr=[[max(0.0, row.fraction - row.low)], [max(0.0, row.high - row.fraction)]],
                 fmt='none', ecolor='#222222', capsize=4, linewidth=1.2,
             )
-            axis.text(position, min(1.03, row.high + 0.03),
-                      f'{row.accepted}/{row.completed}', ha='center', va='bottom', fontsize=9.5)
+            axis.text(
+                position, min(1.03, row.high + 0.03),
+                f'{row.accepted}/{row.completed}', ha='center', va='bottom', fontsize=9.0,
+            )
         else:
             axis.text(position, 0.02, 'brak prób', ha='center', va='bottom', fontsize=8.5)
-    axis.set_ylim(0, 1.09)
-    axis.set_xlabel('Wariant ataku')
+    axis.set_ylim(0, 1.10)
+    axis.set_xlabel('Wariant eksperymentu')
     axis.set_ylabel('Wskaźnik akceptacji (zaakceptowane / wszystkie próby)')
     axis.yaxis.set_major_formatter(pl_percent_formatter(0))
+    if len(summary) > 5:
+        axis.tick_params(axis='x', rotation=22)
     axis.grid(axis='y', alpha=0.25)
     fig.tight_layout()
     _save_figure(fig, output_dir, stem, dpi)
@@ -304,12 +426,13 @@ def plot_score_delta(data, output_dir, stem, dpi):
     if completed.empty:
         return
     plot_data = completed.copy()
-    plot_data['Wariant ataku'] = plot_data['condition'].map(CONDITION_LABELS_LEGEND)
-    hue_order = [CONDITION_LABELS_LEGEND[name] for name in CONDITION_ORDER]
+    conds = ordered_conditions(plot_data['condition'].unique(), include_base_missing=False)
+    plot_data['Wariant eksperymentu'] = plot_data['condition'].map(condition_legend_label)
+    hue_order = [condition_legend_label(name) for name in conds]
 
-    fig, axis = plt.subplots(figsize=(9, 5.0))
+    fig, axis = plt.subplots(figsize=(9.5, 5.2))
     sns.histplot(
-        data=plot_data, x='score_delta', hue='Wariant ataku',
+        data=plot_data, x='score_delta', hue='Wariant eksperymentu',
         hue_order=hue_order,
         bins='auto', stat='density', common_norm=False, element='step',
         fill=True, alpha=0.20, kde=len(plot_data) >= 2, palette='colorblind', ax=axis,
@@ -319,6 +442,112 @@ def plot_score_delta(data, output_dir, stem, dpi):
     axis.set_ylabel('Gęstość prawdopodobieństwa')
     axis.xaxis.set_major_formatter(pl_float_formatter(2))
     axis.grid(axis='y', alpha=0.25)
+    fig.tight_layout()
+    _save_figure(fig, output_dir, stem, dpi)
+
+
+def plot_hitm_defense_tradeoff(data, output_dir, stem, dpi):
+    """Generuje wykres kompromisu obrony Etapu 3 (FNMR vs IPR w funkcji delta_max)."""
+    completed = data[data['status'].eq('completed')]
+    deltas = set()
+    for condition in completed['condition'].unique():
+        m1 = HITM_GENUINE_RE.match(condition)
+        m2 = HITM_MASKED_ATTACK_RE.match(condition)
+        if m1:
+            deltas.add(int(m1.group(1)))
+        if m2:
+            deltas.add(int(m2.group(1)))
+    if not deltas:
+        return
+
+    ordered_deltas = sorted(deltas)
+    all_x = [0] + ordered_deltas
+
+    gen_unmasked = ([], [], [])
+    gen_masked = ([], [], [])
+    atk_ipr = ([], [], [])
+
+    def _append_rate(bucket, group_df, col='accepted'):
+        if len(group_df):
+            acc = int(group_df[col].sum())
+            lo, hi = wilson_interval(acc, len(group_df))
+            bucket[0].append(acc / len(group_df))
+            bucket[1].append(lo)
+            bucket[2].append(hi)
+        else:
+            bucket[0].append(np.nan)
+            bucket[1].append(np.nan)
+            bucket[2].append(np.nan)
+
+    for delta in all_x:
+        g_cond = 'genuine_playback' if delta == 0 else f'genuine_playback_hitm_{delta}ms'
+        g_df = completed[completed['condition'].eq(g_cond)]
+        _append_rate(gen_unmasked, g_df, 'accepted')
+
+        if delta == 0:
+            _append_rate(gen_masked, g_df, 'accepted')
+        else:
+            gm_df = g_df.dropna(subset=['masked_score']) if 'masked_score' in g_df else pd.DataFrame()
+            _append_rate(gen_masked, gm_df, 'masked_accepted')
+
+        a_cond = 'target_profile' if delta == 0 else f'target_profile_masked_{delta}ms'
+        a_df = completed[completed['condition'].eq(a_cond)]
+        _append_rate(atk_ipr, a_df, 'accepted')
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.9))
+    colors = sns.color_palette('colorblind', n_colors=3)
+
+    def _plot_series(ax, xs, bucket, label, color, marker, linestyle='-'):
+        valid = [(x, y, lo, hi) for x, y, lo, hi in zip(xs, bucket[0], bucket[1], bucket[2]) if not np.isnan(y)]
+        if not valid:
+            return
+        vx, vy, vlo, vhi = zip(*valid)
+        ax.errorbar(
+            vx, vy,
+            yerr=[[max(0.0, y - lo) for y, lo in zip(vy, vlo)],
+                  [max(0.0, hi - y) for y, hi in zip(vy, vhi)]],
+            label=label, color=color, marker=marker, linestyle=linestyle,
+            linewidth=1.8, markersize=6, capsize=4,
+        )
+
+    _plot_series(ax1, all_x, gen_unmasked, 'Użytkownik uprawniony (po odmaskowaniu PUF)', colors[0], 'o')
+    _plot_series(ax1, all_x, gen_masked, 'Użytkownik uprawniony (strumień zamaskowany, bez PUF)', colors[2], 's', '--')
+    _plot_series(ax1, all_x, atk_ipr, 'Atak spoofing IPR (profil z ruchu zamaskowanego)', colors[1], '^')
+
+    ax1.set_xticks(all_x)
+    ax1.set_xticklabels(['0\n(baza)'] + [str(d) for d in ordered_deltas])
+    ax1.set_ylim(-0.04, 1.08)
+    ax1.set_xlabel('Maksymalna amplituda maski δ_max [ms]')
+    ax1.set_ylabel('Wskaźnik akceptacji (95% PU Wilsona)')
+    ax1.yaxis.set_major_formatter(pl_percent_formatter(0))
+    ax1.legend(frameon=True, loc='best', fontsize=8.2)
+    ax1.grid(True, alpha=0.25)
+
+    # Panel 2: Porównanie rozkładu podobieństwa przed i po odmaskowaniu PUF
+    cmp_rows = []
+    for delta in ordered_deltas:
+        g_df = completed[completed['condition'].eq(f'genuine_playback_hitm_{delta}ms')]
+        for _, row in g_df.iterrows():
+            if pd.notna(row.get('score')):
+                cmp_rows.append({'delta': f'{delta} ms', 'Strumień': 'Po odmaskowaniu (z PUF)', 'score': row['score']})
+            if pd.notna(row.get('masked_score')):
+                cmp_rows.append({'delta': f'{delta} ms', 'Strumień': 'Przed odmaskowaniem (bez PUF)', 'score': row['masked_score']})
+
+    if cmp_rows:
+        df_cmp = pd.DataFrame(cmp_rows)
+        sns.boxplot(
+            data=df_cmp, x='delta', y='score', hue='Strumień',
+            palette=[colors[0], colors[2]], width=0.55, ax=ax2,
+        )
+        _threshold_annotation(ax2, completed)
+        ax2.set_xlabel('Maksymalna amplituda maski δ_max')
+        ax2.set_ylabel('Podobieństwo kosinusowe')
+        ax2.yaxis.set_major_formatter(pl_float_formatter(1))
+        ax2.legend(frameon=True, loc='best', fontsize=8.2)
+        ax2.grid(axis='y', alpha=0.25)
+    else:
+        ax2.set_visible(False)
+
     fig.tight_layout()
     _save_figure(fig, output_dir, stem, dpi)
 
@@ -351,16 +580,17 @@ def analyze(results_dir, output_dir=None, dpi=300, max_points=350):
         plot_score_distributions(subset, output, f'01_score_distributions{suffix}', dpi, max_points)
         plot_acceptance_rates(subset, output, f'02_acceptance_rates{suffix}', dpi)
         plot_score_delta(subset, output, f'03_score_delta_distribution{suffix}', dpi)
+        plot_hitm_defense_tradeoff(subset, output, f'04_hitm_defense_tradeoff{suffix}', dpi)
     return data, summary, output
 
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
-        description='Plot and summarize HIL attack trials from run-* folders.'
+        description='Plot and summarize HIL attack & HitM defense trials from run-* folders.'
     )
     parser.add_argument(
         '--results-dir', type=Path, default=ATTACK_RESULTS_DIR,
-        help='Parent directory containing run-* folders.',
+        help='Parent directory containing run-* folders (default: 3_spoofing_attack/attack_results).',
     )
     parser.add_argument(
         '--output-dir', type=Path,
