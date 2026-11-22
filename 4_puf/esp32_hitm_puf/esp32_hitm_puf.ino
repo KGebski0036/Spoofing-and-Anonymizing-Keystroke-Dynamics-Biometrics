@@ -148,14 +148,53 @@ static bool hex_to_bytes(const char* hex, uint8_t* out, size_t expected_bytes) {
 }
 
 // =============================================================================
-// PRYMITYWY KRYPTOGRAFICZNE (HMAC-SHA256 & RFC 5869 HKDF-SHA256 przez mbedTLS)
+// PRYMITYWY KRYPTOGRAFICZNE (RFC 2104 HMAC-SHA256 & RFC 5869 HKDF-SHA256)
 // =============================================================================
+static bool sha256_two_parts(const uint8_t* part1, size_t len1,
+                             const uint8_t* part2, size_t len2,
+                             uint8_t out[32]) {
+    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!md_info) return false;
+
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    bool ok = (mbedtls_md_setup(&ctx, md_info, 0) == 0) &&
+              (mbedtls_md_starts(&ctx) == 0) &&
+              (len1 == 0 || mbedtls_md_update(&ctx, part1, len1) == 0) &&
+              (len2 == 0 || mbedtls_md_update(&ctx, part2, len2) == 0) &&
+              (mbedtls_md_finish(&ctx, out) == 0);
+    mbedtls_md_free(&ctx);
+    return ok;
+}
+
 static bool hmac_sha256(const uint8_t* key, size_t key_len,
                         const uint8_t* msg, size_t msg_len,
                         uint8_t out[32]) {
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!md_info) return false;
-    return mbedtls_md_hmac(md_info, key, key_len, msg, msg_len, out) == 0;
+    uint8_t key_block[64] = {0};
+    if (key_len > sizeof(key_block)) {
+        if (!sha256_two_parts(key, key_len, nullptr, 0, key_block)) {
+            return false;
+        }
+    } else if (key_len > 0) {
+        memcpy(key_block, key, key_len);
+    }
+
+    uint8_t ipad[64];
+    uint8_t opad[64];
+    for (size_t i = 0; i < 64; i++) {
+        ipad[i] = static_cast<uint8_t>(key_block[i] ^ 0x36);
+        opad[i] = static_cast<uint8_t>(key_block[i] ^ 0x5C);
+    }
+
+    uint8_t inner_hash[32];
+    bool ok = sha256_two_parts(ipad, sizeof(ipad), msg, msg_len, inner_hash) &&
+              sha256_two_parts(opad, sizeof(opad), inner_hash, sizeof(inner_hash), out);
+
+    secure_zero(key_block, sizeof(key_block));
+    secure_zero(ipad, sizeof(ipad));
+    secure_zero(opad, sizeof(opad));
+    secure_zero(inner_hash, sizeof(inner_hash));
+    return ok;
 }
 
 static bool hkdf_extract(const uint8_t* salt, size_t salt_len,
@@ -171,29 +210,28 @@ static bool hkdf_extract(const uint8_t* salt, size_t salt_len,
 static bool hkdf_expand(const uint8_t prk[32],
                         const uint8_t* info, size_t info_len,
                         uint8_t* okm, size_t okm_len) {
-    if (okm_len == 0 || okm_len > 255 * 32) return false;
-    const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!md_info) return false;
-
-    mbedtls_md_context_t ctx;
-    mbedtls_md_init(&ctx);
-    if (mbedtls_md_setup(&ctx, md_info, 1) != 0) {
-        mbedtls_md_free(&ctx);
-        return false;
-    }
+    if (okm_len == 0 || okm_len > 255 * 32 || info_len > 64) return false;
 
     uint8_t t[32];
+    uint8_t msg[32 + 64 + 1];
     size_t  t_len   = 0;
     size_t  pos     = 0;
     uint8_t counter = 1;
     bool    ok      = true;
 
     while (pos < okm_len) {
-        if (mbedtls_md_hmac_starts(&ctx, prk, 32) != 0 ||
-            (t_len > 0 && mbedtls_md_hmac_update(&ctx, t, t_len) != 0) ||
-            (info_len > 0 && mbedtls_md_hmac_update(&ctx, info, info_len) != 0) ||
-            mbedtls_md_hmac_update(&ctx, &counter, 1) != 0 ||
-            mbedtls_md_hmac_finish(&ctx, t) != 0) {
+        size_t msg_len = 0;
+        if (t_len > 0) {
+            memcpy(msg, t, t_len);
+            msg_len += t_len;
+        }
+        if (info_len > 0) {
+            memcpy(msg + msg_len, info, info_len);
+            msg_len += info_len;
+        }
+        msg[msg_len++] = counter;
+
+        if (!hmac_sha256(prk, 32, msg, msg_len, t)) {
             ok = false;
             break;
         }
@@ -205,7 +243,7 @@ static bool hkdf_expand(const uint8_t prk[32],
     }
 
     secure_zero(t, sizeof(t));
-    mbedtls_md_free(&ctx);
+    secure_zero(msg, sizeof(msg));
     return ok;
 }
 
