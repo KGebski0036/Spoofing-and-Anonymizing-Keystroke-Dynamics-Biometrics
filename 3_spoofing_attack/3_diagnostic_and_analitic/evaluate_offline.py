@@ -88,7 +88,7 @@ def evaluate(profile_path, text, trials, target_user=None, *, config_path, model
     timing, keys, users, mean, std = load_data(model_path)
     enrollment, target_probe = enrollment_rows(users, target_user)
 
-    if profile['enrollment_rows'] != enrollment.tolist():
+    if profile['profile_rows'] != enrollment.tolist():
         raise ValueError('Profile does not match target enrollment; refusing possible data leakage.')
 
     verifier = verifier_module()
@@ -176,7 +176,7 @@ def evaluate(profile_path, text, trials, target_user=None, *, config_path, model
 
     return {
         'target_user': target_user,
-        'enrollment_rows': enrollment.tolist(),
+        'profile_rows': enrollment.tolist(),
         'calibration_threshold': threshold,
         'target_false_reject_rate': float(np.mean(target_genuine < threshold)),
         'target_false_accept_rate': float(np.mean(target_impostor >= threshold)),

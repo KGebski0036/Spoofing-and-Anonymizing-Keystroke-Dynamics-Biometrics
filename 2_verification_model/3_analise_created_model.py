@@ -7,7 +7,7 @@ import matplotlib
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.ticker import PercentFormatter
+from matplotlib.ticker import FuncFormatter
 import numpy as np
 import pandas as pd
 
@@ -15,19 +15,43 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from settings import ANALYSIS_RESULTS_DIR, EMBEDDING_DATA_DIR, MASTER_RESULTS_CSV
 
+# Globalne ustawienia typografii pod druk pracy inżynierskiej
+plt.rcParams.update({
+    'font.size': 10,
+    'axes.titlesize': 11,
+    'axes.labelsize': 10,
+    'xtick.labelsize': 9,
+    'ytick.labelsize': 9,
+    'legend.fontsize': 8.5,
+})
+
 PARAMETERS = [
     'MAX_SECTION_LEN', 'TRAIN_USERS', 'EPOCHS', 'EMBEDDING_DIM',
     'COSINE_SCALE', 'COSINE_MARGIN',
 ]
+PARAM_LABELS_PL = {
+    'MAX_SECTION_LEN': 'Maksymalna długość sekwencji (MAX_SECTION_LEN)',
+    'TRAIN_USERS': 'Liczba użytkowników treningowych',
+    'EPOCHS': 'Liczba epok',
+    'EMBEDDING_DIM': 'Wymiar wektora osadzeń (EMBEDDING_DIM)',
+    'COSINE_SCALE': 'Skala CosFace (s)',
+    'COSINE_MARGIN': 'Margines CosFace (m)',
+}
 METRICS = {
-    'eer': ('Equal error rate', False),
-    'top1': ('Top-1 identification accuracy', True),
-    'top5': ('Top-5 identification accuracy', True),
-    'top10': ('Top-10 identification accuracy', True),
-    'frr_at_far_1pct': ('FRR at FAR 1%', False),
-    'frr_at_far_0_1pct': ('FRR at FAR 0.1%', False),
+    'eer': ('Wskaźnik równego błędu EER', False),
+    'top1': ('Dokładność identyfikacji Top-1', True),
+    'top5': ('Dokładność identyfikacji Top-5', True),
+    'top10': ('Dokładność identyfikacji Top-10', True),
+    'frr_at_far_1pct': ('FNMR przy FMR = 1%', False),
+    'frr_at_far_0_1pct': ('FNMR przy FMR = 0,1%', False),
     'auc': ('ROC AUC', True),
 }
+
+
+def pl_percent_formatter(decimals=2):
+    def _fmt(value, _pos):
+        return f'{value * 100:.{decimals}f}%'.replace('.', ',')
+    return FuncFormatter(_fmt)
 
 
 def parse_args():
@@ -58,178 +82,171 @@ def load_results(path):
     return data
 
 
-def model_label(row):
-    return (f"{row['config_id']}  L{row['MAX_SECTION_LEN']} U{row['TRAIN_USERS']} "
-            f"E{row['EPOCHS']} D{row['EMBEDDING_DIM']} "
-            f"S{row['COSINE_SCALE']:g} M{row['COSINE_MARGIN']:g}")
+def short_model_label(row):
+    return f"L{int(row['MAX_SECTION_LEN'])}, D{int(row['EMBEDDING_DIM'])} ({row['config_id'][:6]})"
 
 
 def save_figure(fig, output, name):
-    fig.savefig(output / name, dpi=160, bbox_inches='tight')
+    fig.savefig(output / name, dpi=300, bbox_inches='tight')
     plt.close(fig)
 
 
-def plot_ranking(ranked, metric, output, context):
+def plot_ranking(ranked, metric, output):
     name = METRICS[metric][0]
+    best = ranked.iloc[0]
     rows = ranked.iloc[::-1]
-    fig, axis = plt.subplots(figsize=(11, max(4, len(rows) * 0.43 + 2)))
-    positions = range(len(rows))
-    axis.hlines(positions, rows[f'{metric}_ci_low'], rows[f'{metric}_ci_high'], color='#a8b8b2', linewidth=3)
-    axis.scatter(rows[f'{metric}_mean'], positions, color='#146b61', zorder=3)
-    axis.set_yticks(list(positions), [model_label(row) for _, row in rows.iterrows()], fontsize=8)
-    axis.xaxis.set_major_formatter(PercentFormatter(1))
-    axis.set_xlabel(f'{name} (points: mean; lines: bootstrap confidence intervals)')
-    axis.set_title(f'Leading models by {name}\n{context}')
+    fig, axis = plt.subplots(figsize=(9.5, max(3.8, len(rows) * 0.45 + 1.2)))
+    positions = np.arange(len(rows))
+
+    # Delikatne tło przedziału ufności najlepszego modelu
+    axis.axvspan(best[f'{metric}_ci_low'], best[f'{metric}_ci_high'], color='#146b61', alpha=0.08, zorder=1)
+
+    for pos, (_, row) in enumerate(rows.iterrows()):
+        is_best = row['config_id'] == best['config_id']
+        line_color = '#146b61' if is_best else '#a8b8b2'
+        point_color = '#0d4f47' if is_best else '#146b61'
+        lw = 3.2 if is_best else 2.5
+        axis.hlines(pos, row[f'{metric}_ci_low'], row[f'{metric}_ci_high'],
+                    color=line_color, linewidth=lw, zorder=2)
+        axis.scatter(row[f'{metric}_mean'], pos, color=point_color, s=45 if is_best else 32, zorder=3)
+
+    axis.set_yticks(positions, [short_model_label(row) for _, row in rows.iterrows()])
+    axis.xaxis.set_major_formatter(pl_percent_formatter(2))
+    axis.set_xlabel(f'{name} (punkty: średnia; odcinki: 95% przedział ufności bootstrap)')
     axis.grid(axis='x', alpha=0.25)
+    fig.tight_layout()
     save_figure(fig, output, '01_model_ranking.png')
 
 
-def plot_chance_baselines(ranked, output, context):
-    fig, axes = plt.subplots(1, 3, figsize=(15, max(5, len(ranked) * 0.45)))
-    positions = np.arange(len(ranked))
-    labels = ranked['config_id'].tolist()
-    for axis, k in zip(axes, (1, 5, 10)):
-        metric = f'top{k}'
-        axis.hlines(positions, ranked[f'{metric}_ci_low'], ranked[f'{metric}_ci_high'],
-                    color='#a8b8b2', linewidth=2, label='Bootstrap confidence interval')
-        axis.scatter(ranked[f'{metric}_mean'], positions, color='#146b61', zorder=3,
-                     label='Mean')
-        axis.axvline(ranked[f'chance_{metric}'].iloc[0], color='#dd8540', linestyle='--',
-                     label='Chance baseline')
-        axis.set_yticks(positions, labels, fontsize=8)
-        axis.invert_yaxis()
-        axis.xaxis.set_major_formatter(PercentFormatter(1))
-        axis.set_xlabel(f'Top-{k} accuracy')
-        axis.grid(axis='x', alpha=0.25)
-    axes[0].legend(fontsize=8)
-    fig.suptitle(f'Identification accuracy versus chance baselines\n{context}')
-    fig.tight_layout()
-    save_figure(fig, output, '06_chance_baselines.png')
+def plot_parameters(data, metric, output):
+    varying_params = [p for p in PARAMETERS if data[p].nunique() > 1]
+    if not varying_params:
+        varying_params = PARAMETERS[:2]
 
+    ncols = len(varying_params)
+    fig, axes = plt.subplots(1, ncols, figsize=(5.2 * ncols, 4.2), sharey=True)
+    if ncols == 1:
+        axes = [axes]
 
-def plot_ranking_reliability(ranked, metric, output, context):
-    best = ranked.iloc[0]
-    overlaps = (
-        (ranked[f'{metric}_ci_low'] <= best[f'{metric}_ci_high'])
-        & (ranked[f'{metric}_ci_high'] >= best[f'{metric}_ci_low'])
-    )
-    fig, axis = plt.subplots(figsize=(11, max(4, len(ranked) * 0.43 + 2)))
-    positions = np.arange(len(ranked))
-    colors = np.where(overlaps, '#146b61', '#a8b8b2')
-    for position, (_, row) in enumerate(ranked.iterrows()):
-        axis.hlines(position, row[f'{metric}_ci_low'], row[f'{metric}_ci_high'],
-                    color=colors[position], linewidth=3)
-        axis.scatter(row[f'{metric}_mean'], position, color=colors[position], zorder=3)
-    axis.axvspan(best[f'{metric}_ci_low'], best[f'{metric}_ci_high'], color='#146b61', alpha=0.08)
-    axis.set_yticks(positions, ranked['config_id'], fontsize=8)
-    axis.invert_yaxis()
-    axis.xaxis.set_major_formatter(PercentFormatter(1))
-    axis.set_xlabel(f'{METRICS[metric][0]} (points: mean; lines: bootstrap confidence intervals)')
-    axis.set_title(f'Ranking uncertainty: intervals overlapping the top model are highlighted\n{context}')
-    axis.grid(axis='x', alpha=0.25)
-    fig.text(0.5, 0.01, 'CI overlap is a descriptive diagnostic, not a paired significance test.',
-             ha='center', fontsize=9)
-    fig.tight_layout(rect=(0, 0.04, 1, 1))
-    save_figure(fig, output, '07_ranking_reliability.png')
-
-
-def plot_tradeoff(data, ranked, output, context):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-    colors = {60: '#007f73', 80: '#dd8540', 100: '#5b72ae'}
-    for length, group in data.groupby('MAX_SECTION_LEN'):
-        for axis, error in zip(axes, ['eer_mean', 'frr_at_far_1pct_mean']):
-            axis.scatter(group[error], group['top1_mean'], s=28, alpha=0.65,
-                         label=f'Max length {length}', color=colors.get(length))
-    for _, row in ranked.head(5).iterrows():
-        for axis, error in zip(axes, ['eer_mean', 'frr_at_far_1pct_mean']):
-            axis.annotate(row['config_id'][:6], (row[error], row['top1_mean']), fontsize=7, xytext=(3, 3), textcoords='offset points')
-    for axis, title in zip(axes, ['EER', 'FRR at FAR 1%']):
-        axis.set_xlabel(title + ' (lower is better)')
-        axis.set_ylabel('Top-1 accuracy (higher is better)')
-        axis.xaxis.set_major_formatter(PercentFormatter(1))
-        axis.yaxis.set_major_formatter(PercentFormatter(1))
-        axis.grid(alpha=0.25)
-    axes[0].legend(fontsize=8)
-    fig.suptitle(f'Identification and verification tradeoffs\n{context}')
-    fig.tight_layout()
-    save_figure(fig, output, '02_metric_tradeoffs.png')
-
-
-def plot_parameters(data, metric, output, context):
-    fig, axes = plt.subplots(2, 3, figsize=(14, 8))
-    for axis, parameter in zip(axes.flat, PARAMETERS):
+    for idx, (axis, parameter) in enumerate(zip(axes, varying_params)):
         groups = list(data.groupby(parameter, sort=True))
         values = [group[f'{metric}_mean'].dropna().to_numpy() for _, group in groups]
-        axis.boxplot(values, tick_labels=[str(value) for value, _ in groups], showfliers=True)
-        axis.set_title(parameter)
-        axis.set_xlabel('Parameter value')
-        axis.set_ylabel(METRICS[metric][0])
-        axis.yaxis.set_major_formatter(PercentFormatter(1))
+        axis.boxplot(
+            values,
+            tick_labels=[str(int(value)) if float(value).is_integer() else str(value) for value, _ in groups],
+            showfliers=True,
+            medianprops={'color': '#d95f02', 'linewidth': 1.8},
+            boxprops={'color': '#2b3a3a', 'linewidth': 1.2},
+            whiskerprops={'color': '#2b3a3a', 'linewidth': 1.2},
+            capprops={'color': '#2b3a3a', 'linewidth': 1.2},
+        )
+        axis.set_xlabel(PARAM_LABELS_PL.get(parameter, parameter))
+        if idx == 0:
+            axis.set_ylabel(METRICS[metric][0])
+        axis.yaxis.set_major_formatter(pl_percent_formatter(2))
         axis.grid(axis='y', alpha=0.25)
-    fig.suptitle(f'Model distributions by hyperparameter (other settings pooled)\n{context}')
+
     fig.tight_layout()
     save_figure(fig, output, '03_hyperparameter_distributions.png')
 
 
-def plot_enrollment(data, ranked, metric, output, context):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+def plot_enrollment(data, ranked, metric, output):
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
     metrics = ['top1', 'eer'] if metric in ('top1', 'eer') else [metric, 'eer']
+    best_id = ranked.iloc[0]['config_id']
+
     for _, model in ranked.iterrows():
-        rows = data[data['config_id'] == model['config_id']].sort_values('enroll_sections')
+        cfg_id = model['config_id']
+        is_best = cfg_id == best_id
+        rows = data[data['config_id'] == cfg_id].sort_values('enroll_sections')
+        label = short_model_label(model) + (' [najlepszy]' if is_best else '')
+        style = {
+            'marker': 'o',
+            'markersize': 5.5 if is_best else 3.5,
+            'linewidth': 2.4 if is_best else 1.2,
+            'color': '#146b61' if is_best else None,
+            'alpha': 1.0 if is_best else 0.55,
+            'zorder': 4 if is_best else 2,
+            'label': label,
+        }
         for axis, current_metric in zip(axes, metrics):
-            axis.plot(rows['enroll_sections'], rows[f'{current_metric}_mean'], marker='o',
-                      linewidth=1.5, label=model['config_id'])
+            axis.plot(rows['enroll_sections'], rows[f'{current_metric}_mean'], **style)
+
     sizes = sorted(data['enroll_sections'].unique())
     for axis, current_metric in zip(axes, metrics):
         axis.set_xticks(sizes)
-        axis.set_xlabel('Enrollment sections')
+        axis.set_xlabel('Liczba sekcji rejestracyjnych')
         axis.set_ylabel(METRICS[current_metric][0])
-        axis.yaxis.set_major_formatter(PercentFormatter(1))
+        axis.yaxis.set_major_formatter(pl_percent_formatter(1 if current_metric == 'top1' else 2))
         axis.grid(alpha=0.25)
-    axes[1].legend(title='Configuration ID', fontsize=7, bbox_to_anchor=(1.02, 1), loc='upper left')
-    fig.suptitle(f'Enrollment size: models selected at the ranking enrollment size\n{context}')
+
+    axes[1].legend(title='Konfiguracja modelu', bbox_to_anchor=(1.02, 1), loc='upper left')
     fig.tight_layout()
     save_figure(fig, output, '04_enrollment_comparison.png')
 
 
-def plot_curves(ranked, args, context):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+def plot_curves(ranked, args):
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
     key = f'{args.eval_set}/enroll_{args.enroll}'
+    best_id = ranked.iloc[0]['config_id']
     missing = []
     found = 0
+
     for _, row in ranked.iterrows():
-        path = args.curves_dir / f"curves_{row['config_id']}.json"
+        cfg_id = row['config_id']
+        path = args.curves_dir / f'curves_{cfg_id}.json'
         if not path.exists():
-            missing.append(row['config_id'])
+            missing.append(cfg_id)
             continue
         with path.open(encoding='utf-8') as file:
             curves = json.load(file)
         if key not in curves:
-            missing.append(row['config_id'])
+            missing.append(cfg_id)
             continue
         curve = curves[key]
-        axes[0].plot(curve['far_grid'], curve['frr_mean'], label=row['config_id'])
-        if 'frr_ci_low' in curve and 'frr_ci_high' in curve:
-            axes[0].fill_between(curve['far_grid'], curve['frr_ci_low'], curve['frr_ci_high'], alpha=0.08)
-        axes[1].plot(range(1, len(curve['cmc_mean']) + 1), curve['cmc_mean'], marker='o', markersize=3)
+        is_best = cfg_id == best_id
+        label = short_model_label(row) + (' [najlepszy]' if is_best else '')
+
+        line_kwargs = {
+            'linewidth': 2.3 if is_best else 1.2,
+            'alpha': 1.0 if is_best else 0.5,
+            'zorder': 4 if is_best else 2,
+            'label': label,
+        }
+        if is_best:
+            line_kwargs['color'] = '#146b61'
+
+        axes[0].plot(curve['far_grid'], curve['frr_mean'], **line_kwargs)
+        if is_best and 'frr_ci_low' in curve and 'frr_ci_high' in curve:
+            axes[0].fill_between(curve['far_grid'], curve['frr_ci_low'], curve['frr_ci_high'],
+                                 color='#146b61', alpha=0.14, zorder=3)
+
+        axes[1].plot(range(1, len(curve['cmc_mean']) + 1), curve['cmc_mean'],
+                     marker='o', markersize=4 if is_best else 2.5, **line_kwargs)
         found += 1
+
     if not found:
         plt.close(fig)
         return missing
+
     axes[0].set_xscale('log')
-    axes[0].set_xlabel('False acceptance rate (log scale)')
-    axes[0].set_ylabel('False rejection rate')
-    axes[0].xaxis.set_major_formatter(PercentFormatter(1, decimals=2))
-    axes[1].set_xlabel('Rank')
-    axes[1].set_ylabel('Identification accuracy')
+    axes[0].set_xlabel('Wskaźnik fałszywych dopasowań FMR (skala log.)')
+    axes[0].set_ylabel('Wskaźnik fałszywych niedopasowań FNMR')
+    axes[0].xaxis.set_major_formatter(pl_percent_formatter(2))
+    axes[0].yaxis.set_major_formatter(pl_percent_formatter(0))
+    axes[0].set_title('Krzywa DET')
+
+    axes[1].set_xlabel('Ranga (k)')
+    axes[1].set_ylabel('Dokładność identyfikacji (Top-k)')
+    axes[1].set_xticks(range(1, 11))
+    axes[1].yaxis.set_major_formatter(pl_percent_formatter(1))
+    axes[1].set_title('Krzywa CMC')
+
     for axis in axes:
-        axis.yaxis.set_major_formatter(PercentFormatter(1))
         axis.grid(alpha=0.25)
-    axes[0].set_title('DET-style curve')
-    axes[1].set_title('CMC curve')
-    axes[1].legend(handles=axes[0].get_lines(), title='Configuration ID', fontsize=7,
+
+    axes[1].legend(handles=axes[0].get_lines(), title='Konfiguracja modelu',
                    bbox_to_anchor=(1.02, 1), loc='upper left')
-    fig.suptitle(f'Saved mean curves for leading models\n{context}')
     fig.tight_layout()
     save_figure(fig, args.output_dir, '05_det_and_cmc_curves.png')
     return missing
@@ -319,54 +336,6 @@ def write_per_user_summary(ranked, args):
     return details, missing
 
 
-def plot_per_user_failures(details, output, context):
-    if details.empty:
-        return
-    matrix = details.pivot(index='user_index', columns='config_id', values='frr_at_far_1pct_mean')
-    matrix = matrix.loc[matrix.mean(axis=1).sort_values(ascending=False).index]
-    fig, axis = plt.subplots(figsize=(max(8, len(matrix.columns) * 0.65), max(5, len(matrix.index) * 0.22)))
-    image = axis.imshow(matrix.to_numpy(), aspect='auto', cmap='magma', vmin=0, vmax=1)
-    axis.set_xticks(np.arange(len(matrix.columns)), matrix.columns, rotation=45, ha='right', fontsize=7)
-    axis.set_yticks(np.arange(len(matrix.index)), matrix.index, fontsize=7)
-    axis.set_xlabel('Configuration ID')
-    axis.set_ylabel('Pseudonymous evaluation user index (ordered by mean FRR)')
-    fig.colorbar(image, ax=axis, label='FRR at FAR 1%')
-    fig.suptitle(f'Per-user false rejection rates; higher values indicate failure cases\n{context}')
-    fig.tight_layout()
-    save_figure(fig, output, '09_per_user_failures.png')
-
-
-def plot_operational_summary(summary, output, context):
-    available = summary.dropna(subset=['frr_mean'])
-    if available.empty:
-        return
-    fig, axis = plt.subplots(figsize=(10, 5))
-    targets = sorted(available['target_far'].unique())
-    positions = np.arange(len(targets))
-    for config_id, group in available.groupby('config_id'):
-        group = group.set_index('target_far').reindex(targets)
-        axis.errorbar(
-            positions,
-            group['frr_mean'],
-            yerr=[
-                group['frr_mean'] - group['frr_ci_low'],
-                group['frr_ci_high'] - group['frr_mean'],
-            ],
-            marker='o',
-            capsize=3,
-            label=config_id,
-        )
-    axis.set_xticks(positions, [f'{target:.1%}' for target in targets])
-    axis.set_xlabel('Target false acceptance rate')
-    axis.set_ylabel('False rejection rate (mean and bootstrap CI)')
-    axis.yaxis.set_major_formatter(PercentFormatter(1))
-    axis.grid(alpha=0.25)
-    axis.legend(title='Configuration ID', fontsize=7, bbox_to_anchor=(1.02, 1), loc='upper left')
-    fig.suptitle(f'Operational verification points\n{context}')
-    fig.tight_layout()
-    save_figure(fig, output, '08_operational_verification.png')
-
-
 def main():
     args = parse_args()
     data = load_results(args.csv)
@@ -395,17 +364,16 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     context = f'{args.eval_set}, {args.enroll} enrollment sections, {len(selected)} models'
     selected.to_csv(args.output_dir / 'model_rankings.csv', index=False)
-    plot_ranking(top, args.metric, args.output_dir, context)
-    plot_chance_baselines(top, args.output_dir, context)
-    plot_ranking_reliability(top, args.metric, args.output_dir, context)
-    plot_tradeoff(selected, top, args.output_dir, context)
-    plot_parameters(selected, args.metric, args.output_dir, context)
-    plot_enrollment(evaluation, top, args.metric, args.output_dir, context)
-    missing_curves = plot_curves(top, args, context)
+
+    # 4 kluczowe wykresy do Rozdziału 4
+    plot_ranking(top, args.metric, args.output_dir)
+    plot_parameters(selected, args.metric, args.output_dir)
+    plot_enrollment(evaluation, top, args.metric, args.output_dir)
+    missing_curves = plot_curves(top, args)
+
     operational = write_operational_summary(top, args)
-    plot_operational_summary(operational, args.output_dir, context)
-    per_user_details, missing_user_detail = write_per_user_summary(top, args)
-    plot_per_user_failures(per_user_details, args.output_dir, context)
+    _, missing_user_detail = write_per_user_summary(top, args)
+
     print(f'Compared {len(selected)} models: {context}')
     print(f"Best {args.metric}: {best['config_id']} = {best[f'{args.metric}_mean']:.4f}")
     overlap_count = int(selected['ci_overlaps_best'].sum())
@@ -419,9 +387,6 @@ def main():
         print('Saved curves do not include decision thresholds; rerun evaluation with the updated training script to record them.')
     elif not operational['threshold_available'].all():
         print('Some saved curves lack decision thresholds; rerun evaluation to fill those rows.')
-    print('CI overlap is a descriptive ranking-uncertainty check, not a paired statistical test.')
-    print('Hyperparameter plots pool other settings; they do not establish causal effects.')
-    print('Use a separate hold-out test set to evaluate the selected model.')
 
 
 if __name__ == '__main__':

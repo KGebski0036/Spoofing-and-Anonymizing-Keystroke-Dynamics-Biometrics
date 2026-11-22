@@ -95,7 +95,7 @@ def extract_raw_schedule(user_index, required_length, phrase_idx=0):
     last_release_time = 0.0
     
     groups = list(df.groupby('TEST_SECTION_ID', sort=False))
-    start_group = phrase_idx * 10
+    start_group = ENROLLMENT_SIZE + phrase_idx * 3
     
     for section_id, section in groups[start_group:]:
         section = section.sort_values(['PRESS_TIME', 'KEYSTROKE_ID'])
@@ -234,7 +234,7 @@ def create_artifacts(config, run_dir):
     
     bot_profile = {
         'user_id': -1, 
-        'enrollment_rows': [],
+        'profile_rows': [],
         'mu_hold': float(math.log1p(100)), 
         'sigma_hold': 0.0,
         'mu_flight': float(math.log1p(100 + 500)), 

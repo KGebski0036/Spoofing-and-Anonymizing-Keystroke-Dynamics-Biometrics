@@ -9,6 +9,7 @@ import matplotlib
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -18,15 +19,39 @@ from settings import ATTACK_RESULTS_DIR
 
 
 CONDITION_ORDER = ('genuine_playback', 'target_profile', 'other_user', 'dumb_bot')
-CONDITION_LABELS = {
-    'genuine_playback': 'Trace playback (ground truth)',
-    'target_profile': 'Target profile',
-    'other_user': 'Other user',
-    'dumb_bot': 'Dumb bot',
+CONDITION_LABELS_AXIS = {
+    'genuine_playback': 'Odtworzenie nagrania\n(próba kontrolna)',
+    'target_profile': 'Profil ofiary\n(atak ukierunkowany)',
+    'other_user': 'Inny użytkownik\n(zero-effort)',
+    'dumb_bot': 'Prosty bot\n(stałe opóźnienie)',
+}
+CONDITION_LABELS_LEGEND = {
+    'genuine_playback': 'Odtworzenie nagrania (próba kontrolna)',
+    'target_profile': 'Profil ofiary (atak ukierunkowany)',
+    'other_user': 'Inny użytkownik (zero-effort)',
+    'dumb_bot': 'Prosty bot (stałe opóźnienie)',
 }
 REQUIRED_TRIAL_FIELDS = {'trial_id', 'condition', 'status'}
 VALID_STATUSES = {'completed', 'failed'}
 SCORE_COLUMNS = ('score', 'score_delta')
+
+
+def pl_float(value, decimals=3):
+    return f'{value:.{decimals}f}'.replace('.', ',')
+
+
+def pl_float_formatter(decimals=1):
+    def _fmt(value, _pos):
+        if abs(value) < 1e-12:
+            value = 0.0
+        return f'{value:.{decimals}f}'.replace('.', ',')
+    return FuncFormatter(_fmt)
+
+
+def pl_percent_formatter(decimals=0):
+    def _fmt(value, _pos):
+        return f'{value * 100:.{decimals}f}%'.replace('.', ',')
+    return FuncFormatter(_fmt)
 
 
 def _finite_number(value, description):
@@ -180,10 +205,10 @@ def _threshold_annotation(axis, data):
     median = float(thresholds.median())
     low, high = float(thresholds.min()), float(thresholds.max())
     axis.axhline(median, color='#222222', linestyle='--', linewidth=1.5,
-                 label=f'Median run threshold ({median:.3f})')
+                 label=f'Próg decyzyjny EER ({pl_float(median, 3)})')
     if high > low:
         axis.axhspan(low, high, color='#555555', alpha=0.10,
-                     label=f'Threshold range ({low:.3f}–{high:.3f})')
+                     label=f'Zakres progów ({pl_float(low, 3)}–{pl_float(high, 3)})')
     return median
 
 
@@ -192,16 +217,16 @@ def plot_score_distributions(data, output_dir, stem, dpi, max_points=350):
     if completed.empty:
         return
     plot_data = completed.copy()
-    plot_data['condition_label'] = plot_data['condition'].map(CONDITION_LABELS)
-    order = [CONDITION_LABELS[name] for name in CONDITION_ORDER if name in set(plot_data['condition'])]
+    plot_data['condition_label'] = plot_data['condition'].map(CONDITION_LABELS_AXIS)
+    order = [CONDITION_LABELS_AXIS[name] for name in CONDITION_ORDER if name in set(plot_data['condition'])]
 
     sampled = pd.concat([
         group.sample(n=min(len(group), max_points), random_state=42)
         for _, group in plot_data.groupby('condition', sort=False)
     ])
-    sampled['condition_label'] = sampled['condition'].map(CONDITION_LABELS)
+    sampled['condition_label'] = sampled['condition'].map(CONDITION_LABELS_AXIS)
 
-    fig, axis = plt.subplots(figsize=(9, 6))
+    fig, axis = plt.subplots(figsize=(9, 5.4))
     palette = dict(zip(order, sns.color_palette('colorblind', n_colors=len(order))))
     sns.violinplot(
         data=plot_data, x='condition_label', y='score', order=order,
@@ -220,11 +245,12 @@ def plot_score_distributions(data, output_dir, stem, dpi, max_points=350):
         color='#252525', size=2.2, alpha=0.45, ax=axis,
     )
     _threshold_annotation(axis, plot_data)
-    axis.set_xlabel('Attack condition')
-    axis.set_ylabel('Cosine Similarity')
-    axis.set_title('HIL verification scores by attack condition')
-    axis.legend(frameon=True, fontsize=8, loc='best')
+    axis.set_xlabel('Wariant ataku')
+    axis.set_ylabel('Podobieństwo kosinusowe')
+    axis.yaxis.set_major_formatter(pl_float_formatter(1))
+    axis.legend(frameon=True, loc='upper right')
     axis.grid(axis='y', alpha=0.25)
+    fig.tight_layout()
     _save_figure(fig, output_dir, stem, dpi)
 
 
@@ -238,7 +264,7 @@ def plot_acceptance_rates(data, output_dir, stem, dpi):
         low, high = wilson_interval(accepted, count)
         rows.append({
             'condition': condition,
-            'label': CONDITION_LABELS[condition],
+            'label': CONDITION_LABELS_AXIS[condition],
             'fraction': accepted / count if count else np.nan,
             'low': low,
             'high': high,
@@ -246,7 +272,7 @@ def plot_acceptance_rates(data, output_dir, stem, dpi):
             'completed': count,
         })
     summary = pd.DataFrame(rows)
-    fig, axis = plt.subplots(figsize=(8, 5.5))
+    fig, axis = plt.subplots(figsize=(8.5, 5.0))
     palette = dict(zip(summary['label'], sns.color_palette('colorblind', n_colors=len(summary))))
     sns.barplot(
         data=summary.dropna(subset=['fraction']),
@@ -260,16 +286,16 @@ def plot_acceptance_rates(data, output_dir, stem, dpi):
                 yerr=[[max(0.0, row.fraction - row.low)], [max(0.0, row.high - row.fraction)]],
                 fmt='none', ecolor='#222222', capsize=4, linewidth=1.2,
             )
-            axis.text(position, min(1.03, row.high + 0.035),
-                      f'{row.accepted}/{row.completed}', ha='center', va='bottom', fontsize=9)
+            axis.text(position, min(1.03, row.high + 0.03),
+                      f'{row.accepted}/{row.completed}', ha='center', va='bottom', fontsize=9.5)
         else:
-            axis.text(position, 0.02, 'no completed trials', ha='center', va='bottom', fontsize=8)
-    axis.set_ylim(0, 1.08)
-    axis.set_xlabel('Attack condition')
-    axis.set_ylabel('Accepted trials / completed trials')
-    axis.set_title('HIL attack acceptance rate (95% Wilson intervals)')
-    axis.yaxis.set_major_formatter(plt.FuncFormatter(lambda value, _: f'{value:.0%}'))
+            axis.text(position, 0.02, 'brak prób', ha='center', va='bottom', fontsize=8.5)
+    axis.set_ylim(0, 1.09)
+    axis.set_xlabel('Wariant ataku')
+    axis.set_ylabel('Wskaźnik akceptacji (zaakceptowane / wszystkie próby)')
+    axis.yaxis.set_major_formatter(pl_percent_formatter(0))
     axis.grid(axis='y', alpha=0.25)
+    fig.tight_layout()
     _save_figure(fig, output_dir, stem, dpi)
 
 
@@ -278,53 +304,22 @@ def plot_score_delta(data, output_dir, stem, dpi):
     if completed.empty:
         return
     plot_data = completed.copy()
-    plot_data['condition_label'] = plot_data['condition'].map(CONDITION_LABELS)
-    fig, axis = plt.subplots(figsize=(9, 5.5))
+    plot_data['Wariant ataku'] = plot_data['condition'].map(CONDITION_LABELS_LEGEND)
+    hue_order = [CONDITION_LABELS_LEGEND[name] for name in CONDITION_ORDER]
+
+    fig, axis = plt.subplots(figsize=(9, 5.0))
     sns.histplot(
-        data=plot_data, x='score_delta', hue='condition_label',
-        hue_order=[CONDITION_LABELS[name] for name in CONDITION_ORDER],
+        data=plot_data, x='score_delta', hue='Wariant ataku',
+        hue_order=hue_order,
         bins='auto', stat='density', common_norm=False, element='step',
         fill=True, alpha=0.20, kde=len(plot_data) >= 2, palette='colorblind', ax=axis,
     )
-    axis.axvline(0, color='#222222', linestyle='--', linewidth=1.3, label='No score change')
-    axis.set_xlabel('Score delta (captured − intended cosine similarity)')
-    axis.set_ylabel('Density')
-    axis.set_title('Distribution of score changes in physical HIL trials')
+    axis.axvline(0, color='#222222', linestyle='--', linewidth=1.3)
+    axis.set_xlabel('Zmiana wyniku score_delta (odebrane − zamierzone podobieństwo kosinusowe)')
+    axis.set_ylabel('Gęstość prawdopodobieństwa')
+    axis.xaxis.set_major_formatter(pl_float_formatter(2))
     axis.grid(axis='y', alpha=0.25)
-    _save_figure(fig, output_dir, stem, dpi)
-
-
-def plot_delta_vs_score(data, output_dir, stem, dpi):
-    completed = data[data['status'].eq('completed')].dropna(subset=['score', 'score_delta'])
-    if completed.empty:
-        return
-    plot_data = completed.copy()
-    plot_data['condition_label'] = plot_data['condition'].map(CONDITION_LABELS)
-    fig, axis = plt.subplots(figsize=(8.5, 6))
-    sns.scatterplot(
-        data=plot_data, x='score_delta', y='score', hue='condition_label',
-        hue_order=[CONDITION_LABELS[name] for name in CONDITION_ORDER],
-        palette='colorblind', alpha=0.75, s=42, edgecolor='white', linewidth=0.35,
-        ax=axis,
-    )
-    _threshold_annotation(axis, plot_data)
-    correlations = []
-    for condition in CONDITION_ORDER:
-        group = plot_data[plot_data['condition'].eq(condition)]
-        if len(group) >= 2 and group['score_delta'].nunique() > 1 and group['score'].nunique() > 1:
-            rho = group['score_delta'].corr(group['score'], method='spearman')
-            correlations.append(f'{CONDITION_LABELS[condition]}: ρ={rho:.2f} (n={len(group)})')
-    if correlations:
-        axis.text(
-            0.02, 0.02, '\n'.join(correlations), transform=axis.transAxes,
-            ha='left', va='bottom', fontsize=8,
-            bbox={'boxstyle': 'round', 'facecolor': 'white', 'alpha': 0.85, 'edgecolor': '#cccccc'},
-        )
-    axis.set_xlabel('Score delta (captured − intended cosine similarity)')
-    axis.set_ylabel('Cosine Similarity')
-    axis.set_title('Association between physical score change and final score')
-    axis.legend(title='Attack condition', fontsize=8)
-    axis.grid(alpha=0.25)
+    fig.tight_layout()
     _save_figure(fig, output_dir, stem, dpi)
 
 
@@ -337,10 +332,12 @@ def analyze(results_dir, output_dir=None, dpi=300, max_points=350):
     plt.rcParams.update({
         'figure.dpi': dpi,
         'savefig.dpi': dpi,
-        'font.family': 'serif',
-        'axes.titlesize': 13,
-        'axes.labelsize': 11,
-        'legend.fontsize': 9,
+        'font.size': 10,
+        'axes.labelsize': 10.5,
+        'xtick.labelsize': 9,
+        'ytick.labelsize': 9,
+        'legend.fontsize': 8.5,
+        'legend.title_fontsize': 9.5,
     })
 
     data.to_csv(output / 'trials_aggregated.csv', index=False)
@@ -354,7 +351,6 @@ def analyze(results_dir, output_dir=None, dpi=300, max_points=350):
         plot_score_distributions(subset, output, f'01_score_distributions{suffix}', dpi, max_points)
         plot_acceptance_rates(subset, output, f'02_acceptance_rates{suffix}', dpi)
         plot_score_delta(subset, output, f'03_score_delta_distribution{suffix}', dpi)
-        plot_delta_vs_score(subset, output, f'04_delta_vs_score{suffix}', dpi)
     return data, summary, output
 
 

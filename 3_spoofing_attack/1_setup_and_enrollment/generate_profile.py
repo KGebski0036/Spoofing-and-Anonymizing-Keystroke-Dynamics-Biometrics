@@ -42,11 +42,11 @@ def enrollment_rows(users, user):
 
 def build_profile(user, model_path):
     timing, keys, users, mean, std = load_data(model_path)
-    enrolled, _ = enrollment_rows(users, user)
+    _, attacker_rows = enrollment_rows(users, user)
     
     holds, flights, holds_by_key, flights_by_pair = [], [], {}, {}
     
-    for row in enrolled:
+    for row in attacker_rows:
         count = np.count_nonzero(keys[row])
         raw = np.expm1(timing[row, :count] * std + mean)
         for index in range(count):
@@ -68,7 +68,7 @@ def build_profile(user, model_path):
     
     return {
         'user_id': int(user), 
-        'enrollment_rows': enrolled.tolist(),
+        'profile_rows': attacker_rows.tolist(),
         'model_sha256': file_sha256(model_path),
         'model_metadata_sha256': file_sha256(model_metadata_path(model_path)),
         'evaluation_data_sha256': file_sha256(EVALUATION_DATA_PATH),
