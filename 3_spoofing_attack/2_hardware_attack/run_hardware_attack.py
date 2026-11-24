@@ -245,8 +245,16 @@ def trial_matrix(config, args=None):
         list(config['trial_seeds']),
     )
 
-    # --- ETAP 2: Bazowa macierz testowa (identyczny schemat pól dla wstecznej kompatybilności) ---
-    for target_user in users:
+    max_other_users = getattr(args, 'max_other_users', 0) if args is not None else 0
+    
+    for target_idx, target_user in enumerate(users):
+        other_candidates = [
+            users[(target_idx + offset) % len(users)]
+            for offset in range(1, len(users))
+        ]
+        if max_other_users and max_other_users > 0:
+            other_candidates = other_candidates[:max_other_users]
+
         for phrase_index, text in enumerate(phrases):
             yield {
                 'trial_id': f'genuine_playback-u{target_user}-p{phrase_index}',
@@ -279,9 +287,7 @@ def trial_matrix(config, args=None):
                     'text': text,
                 }
 
-                for source_user in users:
-                    if source_user == target_user:
-                        continue
+                for source_user in other_candidates:
                     yield {
                         'trial_id': f'other_user-u{target_user}-src{source_user}-p{phrase_index}-s{seed}',
                         'condition': 'other_user',
@@ -685,6 +691,12 @@ def parse_arguments():
                         help='Port UART ESP32 na Raspberry Pi (domyślnie: /dev/ttyUSB0).')
     parser.add_argument('--hitm-cdc-path', type=str, default='/dev/ttyGS0',
                         help='Ścieżka USB CDC-ACM na Raspberry Pi (domyślnie: /dev/ttyGS0).')
+    parser.add_argument(
+        '--max-other-users',
+        type=int,
+        default=2,
+        help='Liczba innych użytkowników (impostorów) na ofiarę w wariancie other_user (domyślnie: 2; 0 = każdy z każdym).',
+    )
 
     args = parser.parse_args()
 

@@ -75,10 +75,10 @@ def apply_fifo_mask_to_section(
 
     masked_press = np.zeros(n, dtype=np.float64)
     masked_release = np.zeros(n, dtype=np.float64)
-    last_scheduled = 0.0
+    last_scheduled = float('-inf')
     for event_idx, (t_ms, _, key_idx, kind) in enumerate(stream):
         delta_ms = compute_mask_delay_sec(k_mask, window_id, event_idx, delta_max_ms) * 1000.0
-        t_prime = max(t_ms, last_scheduled) + delta_ms
+        t_prime = max(t_ms + delta_ms, last_scheduled + 1.0)
         last_scheduled = t_prime
         if kind == 'press':
             masked_press[key_idx] = t_prime

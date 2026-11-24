@@ -91,7 +91,7 @@ CONFIDENCE_LEVEL = 0.95
 
 
 # 3. Spoofing attack settings
-TARGET_USERS_COUNT = 10
+TARGET_USERS_COUNT = 20
 CALIBRATION_POOL_SIZE = 40
 
 # User Segregation
@@ -99,7 +99,7 @@ CALIBRATION_USERS = list(range(1, CALIBRATION_POOL_SIZE + 1))
 EXCLUDED_USERS = {0, *CALIBRATION_USERS}
 
 # Attack Matrix
-TRIALS_PER_PHRASE = 5
+TRIALS_PER_PHRASE = 3
 PHRASES = [
     'the careful researcher reads each sentence and records the timing of every key before the next experiment begins',
     'a quiet morning provides enough time to compare different writing patterns across several independent trials',

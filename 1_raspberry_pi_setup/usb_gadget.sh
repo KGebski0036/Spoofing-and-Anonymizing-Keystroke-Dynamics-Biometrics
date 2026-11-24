@@ -78,6 +78,6 @@ echo "${UDC_NAME}" > UDC
 
 # Oczekiwanie na utworzenie węzłów /dev/hidg0 i /dev/ttyGS0 przez udev
 udevadm settle -t 5 || true
-chmod 660 /dev/hidg0 /dev/ttyGS0 2>/dev/null || true
+chmod 666 /dev/hidg0 /dev/ttyGS0 2>/dev/null || true
 
 echo "USB Composite Gadget aktywowany na ${UDC_NAME}: /dev/hidg0 (HID) + /dev/ttyGS0 (CDC-ACM)"

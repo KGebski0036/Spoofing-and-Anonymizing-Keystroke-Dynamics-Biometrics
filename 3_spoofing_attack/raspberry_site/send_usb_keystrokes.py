@@ -98,8 +98,10 @@ class FIFOMasker:
             w = self._window_id
             k = self._event_index
             delta_s = compute_mask_delay_sec(self._k_mask, w, k, self._delta_max_ms)
-            base_t = max(arrival_monotonic, self._last_scheduled)
-            t_prime = base_t + delta_s
+            if self._last_scheduled > 0.0:
+                t_prime = max(arrival_monotonic + delta_s, self._last_scheduled + 0.001)
+            else:
+                t_prime = arrival_monotonic + delta_s
             self._last_scheduled = t_prime
             self._event_index += 1
             return t_prime, delta_s, w, k
