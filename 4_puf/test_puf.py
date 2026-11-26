@@ -5,7 +5,7 @@ import time
 from itertools import combinations
 import serial
 
-DEFAULT_PORT = '/dev/ttyUSB0'
+DEFAULT_PORT = '/dev/ttyUSB1'
 DEFAULT_BAUD = 115200
 
 
