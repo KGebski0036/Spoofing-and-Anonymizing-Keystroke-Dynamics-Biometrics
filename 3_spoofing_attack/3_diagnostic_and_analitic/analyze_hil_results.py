@@ -581,6 +581,12 @@ def analyze(results_dir, output_dir=None, dpi=300, max_points=350):
         plot_acceptance_rates(subset, output, f'02_acceptance_rates{suffix}', dpi)
         plot_score_delta(subset, output, f'03_score_delta_distribution{suffix}', dpi)
         plot_hitm_defense_tradeoff(subset, output, f'04_hitm_defense_tradeoff{suffix}', dpi)
+
+        base_subset = subset[subset['condition'].isin(CONDITION_ORDER)]
+        if not base_subset.empty and len(base_subset) < len(subset):
+            plot_score_distributions(base_subset, output, f'01_score_distributions_base{suffix}', dpi, max_points)
+            plot_acceptance_rates(base_subset, output, f'02_acceptance_rates_base{suffix}', dpi)
+            plot_score_delta(base_subset, output, f'03_score_delta_distribution_base{suffix}', dpi)
     return data, summary, output
 
 
