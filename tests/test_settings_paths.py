@@ -16,8 +16,8 @@ NAMES = (
     'VERIFIER_SCRIPT', 'HID_PATH', 'MAX_SECTION_LEN', 'EVAL_USERS',
 )
 PROBE = (
-    'import json,sys; sys.path.insert(0,sys.argv[1]); import settings; '
-    'print(json.dumps({k:str(getattr(settings,k)) for k in json.loads(sys.argv[2])}))'
+    'import json,sys; import config; '
+    'print(json.dumps({k:str(getattr(config,k)) for k in json.loads(sys.argv[2])}))'
 )
 
 
@@ -39,7 +39,7 @@ class SettingsPathTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         values = json.loads(result.stdout)
         self.assertEqual(values['PROJECT_ROOT'], str(ROOT))
-        self.assertEqual(values['META_PATH'], str(ROOT / '2_verification_model' / 'embedding_data' / 'meta.joblib'))
+        self.assertEqual(values['META_PATH'], str(ROOT / 'data' / 'processed_tensors' / 'meta.joblib'))
         self.assertEqual(values['EVAL_USERS'], '400')
 
     def test_environment_paths_propagate_to_nested_subprocess(self):
@@ -76,24 +76,26 @@ class SettingsPathTests(unittest.TestCase):
     def test_evaluation_override_propagates(self):
         env = self.env.copy()
         env['KDB_PROJECT_ROOT'] = str(self.root)
-        (self.root / 'sweep_override.json').write_text(json.dumps({'EVAL_USERS': 400}), encoding='utf-8')
+        override = self.root / 'results' / 'private' / 'sweep_override.json'
+        override.parent.mkdir(parents=True)
+        override.write_text(json.dumps({'EVAL_USERS': 400}), encoding='utf-8')
         first = self.probe(ROOT, env)
         second = self.probe(self.root, env)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(second.returncode, 0, second.stderr)
         values = json.loads(first.stdout)
         self.assertEqual(values, json.loads(second.stdout))
-        self.assertEqual(values['EMBEDDING_DATA_DIR'], str(self.root / '2_verification_model' / 'embedding_data'))
-        self.assertEqual(values['OVERRIDE_FILE'], str(self.root / 'sweep_override.json'))
-        self.assertEqual(values['REGISTRY_FILE'], str(self.root / 'sweep_registry.json'))
-        self.assertEqual(values['MASTER_RESULTS_CSV'], str(self.root / 'sweep_master_results.csv'))
+        self.assertEqual(values['EMBEDDING_DATA_DIR'], str(self.root / 'data' / 'processed_tensors'))
+        self.assertEqual(values['OVERRIDE_FILE'], str(override))
+        self.assertEqual(values['REGISTRY_FILE'], str(self.root / 'results' / 'models' / 'sweep_registry.json'))
+        self.assertEqual(values['MASTER_RESULTS_CSV'], str(self.root / 'results' / 'models' / 'sweep_master_results.csv'))
         self.assertEqual(values['EVAL_USERS'], '400')
 
     def test_orchestrator_passes_environment_to_child_from_another_directory(self):
         env = self.env.copy()
         env['KDB_EMBEDDING_DATA_DIR'] = str(self.root / 'model data')
         env['TF_CPP_MIN_LOG_LEVEL'] = '3'
-        script = ROOT / '3_spoofing_attack' / '2_hardware_attack' / 'run_hardware_attack.py'
+        script = ROOT / 'experiments' / 'run_hil_campaign.py'
         code = (
             'import importlib.util,json,subprocess,sys; '
             's=importlib.util.spec_from_file_location("orchestrator",sys.argv[1]); '

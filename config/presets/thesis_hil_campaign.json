@@ -1,0 +1,11 @@
+{
+  "target_users": 20,
+  "calibration_users": 40,
+  "phrases": 2,
+  "repetitions": 3,
+  "models": [
+    {"max_section_len": 100, "embedding_dim": 64, "hitm_deltas_ms": [30, 45, 60, 90]},
+    {"max_section_len": 60, "embedding_dim": 64, "hitm_deltas_ms": [60, 90, 120]},
+    {"max_section_len": 100, "embedding_dim": 256, "hitm_deltas_ms": [60, 90, 100]}
+  ]
+}

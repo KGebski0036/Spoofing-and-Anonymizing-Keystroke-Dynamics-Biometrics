@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / '3_spoofing_attack' / '3_diagnostic_and_analitic' / 'analyze_hil_results.py'
+SCRIPT = ROOT / 'spoofing_evaluation' / 'analyze_hil_campaign.py'
 SPEC = importlib.util.spec_from_file_location('analyze_hil_results', SCRIPT)
 ANALYSIS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ANALYSIS)

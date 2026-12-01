@@ -8,7 +8,7 @@ import joblib
 import numpy as np
 from tensorflow import keras
 
-from shared_logic.model_metadata import (
+from shared_logic.biometrics.model_metadata import (
     file_sha256,
     load_evaluation_data,
     load_model_metadata,

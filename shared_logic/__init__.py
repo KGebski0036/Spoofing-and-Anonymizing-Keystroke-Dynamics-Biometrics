@@ -1,6 +1,4 @@
-from .custom_layers import CosineClassifier, MaskedPooling
-from .keystroke_features import timing_features
-from . import experiment_schedule
+from .protocol import schedule as experiment_schedule
 
 __all__ = [
     'MaskedPooling',
@@ -8,3 +6,13 @@ __all__ = [
     'timing_features',
     'experiment_schedule'
 ]
+
+
+def __getattr__(name):
+    if name in ('MaskedPooling', 'CosineClassifier'):
+        from .biometrics import layers
+        return getattr(layers, name)
+    if name == 'timing_features':
+        from .biometrics.features import timing_features
+        return timing_features
+    raise AttributeError(name)

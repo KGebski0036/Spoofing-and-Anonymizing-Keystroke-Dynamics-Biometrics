@@ -12,7 +12,7 @@ import numpy as np
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 import tensorflow as tf
 
-from shared_logic.model_metadata import file_sha256, model_metadata_path, model_sequence_length
+from shared_logic.biometrics.model_metadata import file_sha256, model_metadata_path, model_sequence_length
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ def module(name, relative_path):
 
 class ModelMetadataIntegrationTests(unittest.TestCase):
     def test_fixed_models_accept_exactly_truncated_npz_inputs(self):
-        train = module('embedding_length_test', '2_verification_model/2_train_embedding.py')
+        train = module('embedding_length_test', 'verification_model/step2_train_model.py')
         with tempfile.TemporaryDirectory() as directory:
             data_path = Path(directory) / 'eval_val.npz'
             timing = np.ones((2, 100, 3), dtype=np.float32)
@@ -54,7 +54,7 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
                     train.load_evaluation_set('val', 101)
 
     def test_sweep_refuses_to_replace_existing_override(self):
-        sweep = module('sweep_existing_override_test', 'run_model_sweep.py')
+        sweep = module('sweep_existing_override_test', 'experiments/run_model_sweep.py')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'override.json'
             path.write_text('{"MAX_SECTION_LEN": 100}', encoding='utf-8')
@@ -66,24 +66,26 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'MAX_SECTION_LEN': 100})
 
     def test_sweep_archives_model_and_its_metadata_together(self):
-        sweep = module('sweep_test', 'run_model_sweep.py')
+        sweep = module('sweep_test', 'experiments/run_model_sweep.py')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            data_dir = root / '2_verification_model' / 'embedding_data'
+            data_dir = root / 'data' / 'processed_tensors'
             data_dir.mkdir(parents=True)
             configuration = {'MAX_SECTION_LEN': 60}
             config_id = sweep.hash_config(configuration)
 
             def produce_artifacts(path, *arguments):
-                if path.name == '2_train_embedding.py':
+                if path.name == 'step2_train_model.py':
                     self.assertEqual(arguments[0], '--output')
                     model_path = Path(arguments[1])
                     model_path.write_bytes(b'model')
                     model_metadata_path(model_path).write_bytes(b'metadata')
                     (data_dir / 'open_set_results.json').write_text('[{"top1": 1.0}]', encoding='utf-8')
 
-            with patch.object(sweep, 'VERIFICATION_DIR', root / '2_verification_model'), \
+            with patch.object(sweep, 'VERIFICATION_DIR', root / 'verification_model'), \
                  patch.object(sweep, 'EMBEDDING_DATA_DIR', data_dir), \
+                  patch.object(sweep, 'MODEL_DIR', data_dir), \
+                  patch.object(sweep, 'ANALYSIS_RESULTS_DIR', data_dir), \
                  patch.object(sweep, 'OVERRIDE_FILE', root / 'override.json'), \
                  patch.object(sweep, 'REGISTRY_FILE', root / 'registry.json'), \
                  patch.object(sweep, 'MASTER_RESULTS_CSV', root / 'results.csv'), \
@@ -97,7 +99,7 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
             self.assertEqual(registry[config_id]['status'], 'completed')
 
     def test_training_saves_metadata_with_the_encoder(self):
-        train = module('embedding_train_test', '2_verification_model/2_train_embedding.py')
+        train = module('embedding_train_test', 'verification_model/step2_train_model.py')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             train_path = root / 'train.npz'
@@ -144,12 +146,12 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
             np.testing.assert_array_equal(saved['std'], source['std'])
 
     def test_real_model_pipeline_uses_matching_scaler(self):
-        prepare = module('attack_prepare_test', '3_spoofing_attack/1_setup_and_enrollment/prepare_attack.py')
-        profile = module('attack_profile_test', '3_spoofing_attack/1_setup_and_enrollment/generate_profile.py')
-        centroid = module('attack_centroid_test', '3_spoofing_attack/1_setup_and_enrollment/generate_centroid_for_user.py')
-        server = module('attack_server_test', '3_spoofing_attack/2_hardware_attack/start_verification_server.py')
-        offline = module('attack_offline_test', '3_spoofing_attack/3_diagnostic_and_analitic/evaluate_offline.py')
-        online = module('attack_online_test', '3_spoofing_attack/3_diagnostic_and_analitic/evaluate_online.py')
+        prepare = module('attack_prepare_test', 'spoofing_evaluation/prepare_hil_campaign.py')
+        profile = module('attack_profile_test', 'spoofing_evaluation/build_attacker_profile.py')
+        centroid = module('attack_centroid_test', 'verification_model/enroll_user.py')
+        server = module('attack_server_test', 'verification_model/verification_server.py')
+        offline = module('attack_offline_test', 'spoofing_evaluation/evaluate_offline_spoofing.py')
+        online = module('attack_online_test', 'spoofing_evaluation/evaluate_hil_traces.py')
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -189,7 +191,8 @@ class ModelMetadataIntegrationTests(unittest.TestCase):
                 'model_sha256': file_sha256(model_path),
             }, model_metadata_path(model_path))
 
-            with patch.object(prepare, 'META_PATH', source_path), \
+            with patch.object(prepare, 'TARGET_USERS_COUNT', 10), \
+                 patch.object(prepare, 'META_PATH', source_path), \
                  patch.object(profile, 'META_PATH', source_path), \
                  patch.object(profile, 'EVALUATION_DATA_PATH', data_path), \
                  patch.object(centroid, 'META_PATH', source_path), \

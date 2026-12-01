@@ -1,0 +1,13 @@
+[Unit]
+Description=Inicialization Raspberry Pi Keyboard
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=KDB_PI_REPO_DIR=/home/pi/Spoofing-and-Anonymizing-Keystroke-Dynamics-Biometrics
+EnvironmentFile=-/etc/default/keystroke-biometrics
+ExecStart=/bin/sh -c 'exec /bin/bash "$$KDB_PI_REPO_DIR/hardware/raspberry_pi/usb_gadget/setup_usb_gadget.sh"'
+
+[Install]
+WantedBy=multi-user.target
