@@ -26,29 +26,31 @@ torze między klawiaturą a komputerem w celu ochrony użytkownika.
 - `verification_model/`: przygotowanie danych, trening, analiza, rejestracja i serwer weryfikacyjny.
 - `spoofing_evaluation/`: profile napastnika i ewaluacja HIL.
 - `timing_protection/`: pomiary PUF, ślepy przekaźnik i analiza obrony.
-- `experiments/`: orkiestratory eksperymentów; `hardware/`: oprogramowanie Raspberry Pi i ESP32.
-- `config/` i `shared_logic/`: konfiguracja oraz wspólne moduły. Opis plików znajduje się w `FILE_ANALYSIS.md`.
-- `data/` i `results/`: lokalne dane i wyniki, domyślnie wyłączone z Git.
+- `experiments/`: orkiestratory eksperymentów
+- `hardware/`: oprogramowanie Raspberry Pi i ESP32.
+- `config/` i `shared_logic/`: konfiguracja oraz wspólne moduły.
+- `data/` i `results/`: lokalne dane i wyniki.
 
-## Instalacja
+## Instrukcja poprania repozytorium i zależności
 
-Wymagany jest Python 3.10 lub nowszy. Na stacji roboczej, w aktywnym środowisku wirtualnym:
+Pobranie repozytorium (Host + Raspberry Pi). 
+```sh
+git clone git@github.com:KGebski0036/Spoofing-and-Anonymizing-Keystroke-Dynamics-Biometrics.git
+cd Spoofing-and-Anonymizing-Keystroke-Dynamics-Biometrics.git
+```
 
-```bash
-python -m pip install -r requirements-host.txt
-python -m pip install -e .
-python -m pytest
+Pobranie bazy *Aalto University 136M Keystrokes Dataset* (Tylko host)
+```ps
+curl.exe -L "https://userinterfaces.aalto.fi/136Mkeystrokes/data/Keystrokes.zip" -o "$env:TEMP\Keystrokes.zip"
+tar.exe -xf "$env:TEMP\Keystrokes.zip" -C "data\raw_aalto"
 ```
 
 Na Raspberry Pi należy sklonować identyczną wersję całego repozytorium i utworzyć środowisko `.venv` w jego katalogu:
-
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-pi.txt
 .venv/bin/python -m pip install -e .
 ```
-
-Raspberry Pi 4B wymaga konfiguracji DWC2 w trybie peryferyjnym oraz podłączenia portu USB-C do hosta. Testy PUF wymagają ESP32 i możliwości zwarcia GPIO4 do GND podczas zaufanej rejestracji. Zestaw HIL wymaga skonfigurowanego bezinteraktywnego SSH oraz dostępu do urządzeń HID i portów szeregowych.
 
 ## Konfiguracja i dane
 
@@ -67,8 +69,6 @@ Domyślne ścieżki i parametry znajdują się w `config/__init__.py`; można je
 | `KDB_DEVICE_REGISTRY_PATH` | `results/private/device_registry.json` |
 | `KDB_PUF_RESULTS_DIR` | `results/private/live_traces/` |
 | `KDB_PI_REPO_DIR` | `/home/pi/Spoofing-and-Anonymizing-Keystroke-Dynamics-Biometrics` |
-
-Pozostałe nadpisania, w tym `KDB_TRAIN_DATA_PATH`, `KDB_VALIDATION_DATA_PATH`, `KDB_EVALUATION_DATA_PATH`, `KDB_META_PATH`, ścieżki skryptów, `KDB_OVERRIDE_FILE`, `KDB_REGISTRY_FILE` i `KDB_MASTER_RESULTS_CSV`, są zdefiniowane w `config/__init__.py`. Zbiór Aalto należy umieścić w `data/raw_aalto/`. Wzorce, ślady i rejestr PUF zawierają dane wrażliwe i nie powinny być publikowane.
 
 Pliki `config/presets/` opisują parametry eksperymentów z pracy; nie są automatycznie wczytywane przez orkiestratory. Przed uruchomieniem należy jawnie dobrać model, argumenty i ziarna.
 
